@@ -1,29 +1,41 @@
 /// The state of one grid and the actions that change it.
 namespace datagrid
 
-pub const MIN_THUMB_H: f64 = 24.0
+/// The shortest a scroll thumb gets, so it can still be grabbed.
+pub const MIN_THUMB: f64 = 24.0
 
 pub struct Grid {
     pub layout: Layout
     pub scroll: Point = Point { x: 0.0, y: 0.0 }
     pub cursor: Cell = Cell { row: 0, col: 0 }
-    /// The column whose right edge is being dragged.
-    pub resizing: Option<u64> = .None
+    pub drag: Option<Drag> = .None
 }
 
+@derive(Copy, Eq, Show) pub enum Axis { X, Y }
+
+/// What the pointer is dragging.
+@derive(Copy, Eq, Show)
+pub enum Drag {
+    /// The right edge of a column.
+    Edge(u64)
+    /// A scroll thumb, held `grip` points from its start.
+    Thumb { axis: Axis, grip: f64 }
+}
+
+/// Positions are relative to the top left of the rows.
 @derive(Copy, Eq, Show)
 pub enum Action {
     Scroll { dx: f64, dy: f64 }
     Select(Cell)
     Move(Step)
     GrabEdge(u64)
-    /// `x` is in content coordinates.
-    DragEdge { x: f64 }
-    DropEdge
+    GrabThumb { axis: Axis, at: f64 }
+    Drag(Point)
+    Drop
 }
 
-/// Where the vertical scroll thumb sits, relative to the top of the rows.
-@derive(Copy, Eq, Show) pub struct Thumb { pub y: f64, pub h: f64 }
+/// Where a scroll thumb sits along its track.
+@derive(Copy, Eq, Show) pub struct Thumb { pub at: f64, pub len: f64 }
 
 pub fn Grid.new(move layout: Layout) -> Grid { Grid { layout } }
 
@@ -38,13 +50,35 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
             let page = std.num.max(std.f64.floor(view.h / g.layout.row_h()).to_u64(), 1)
             g.move_to(g.layout.step(g.cursor, step, page), view)
         }
-        .GrabEdge(col) => g.resizing = .Some(col)
-        .DragEdge { x } => if g.resizing is .Some(col) {
-            g.layout.resize_col(col, x - g.layout.col_x(col))
-            g.scroll = g.layout.clamp_scroll(g.scroll, view)
+        .GrabEdge(col) => g.drag = .Some(.Edge(col))
+        .GrabThumb { axis, at } => if g.thumb(axis, view) is .Some(thumb) {
+            let on_thumb = at >= thumb.at && at < thumb.at + thumb.len
+            let grip = if on_thumb { at - thumb.at } else { thumb.len / 2.0 }
+            g.drag = .Some(.Thumb { axis, grip })
+            if !on_thumb { g.drag_thumb(axis, at - grip, view) }
         }
-        .DropEdge => g.resizing = .None
+        .Drag(at) => match g.drag {
+            .Some(.Edge(col)) => {
+                g.layout.resize_col(col, at.x + g.scroll.x - g.layout.col_x(col))
+                g.scroll = g.layout.clamp_scroll(g.scroll, view)
+            }
+            .Some(.Thumb { axis: .X, grip }) => g.drag_thumb(.X, at.x - grip, view)
+            .Some(.Thumb { axis: .Y, grip }) => g.drag_thumb(.Y, at.y - grip, view)
+            .None => ()
+        }
+        .Drop => g.drag = .None
     }
+}
+
+/// Scrolls so that the thumb on `axis` starts at `start`.
+priv fn Grid.drag_thumb(mut g: Grid, axis: Axis, start: f64, view: Size) {
+    let .Some(thumb) = g.thumb(axis, view) else { return }
+    let size = g.layout.size()
+    let wanted = match axis {
+        .X => Point { x: start * (size.w - view.w) / (view.w - thumb.len), ..g.scroll }
+        .Y => Point { y: start * (size.h - view.h) / (view.h - thumb.len), ..g.scroll }
+    }
+    g.scroll = g.layout.clamp_scroll(wanted, view)
 }
 
 priv fn Grid.move_to(mut g: Grid, cell: Cell, view: Size) {
@@ -53,10 +87,17 @@ priv fn Grid.move_to(mut g: Grid, cell: Cell, view: Size) {
     g.scroll = g.layout.reveal(cell, g.scroll, view)
 }
 
-/// `None` when every row fits in `view`.
-pub fn Grid.thumb(g: Grid, view: Size) -> Option<Thumb> {
-    let content = g.layout.size().h
-    if content <= view.h { return .None }
-    let h = std.f64.min(std.f64.max(view.h * view.h / content, MIN_THUMB_H), view.h)
-    .Some(Thumb { y: g.scroll.y / (content - view.h) * (view.h - h), h })
+/// `None` when there is nothing to scroll, or no room for a thumb to move.
+pub fn Grid.thumb(g: Grid, axis: Axis, view: Size) -> Option<Thumb> {
+    let size = g.layout.size()
+    match axis {
+        .X => thumb_in(g.scroll.x, size.w, view.w)
+        .Y => thumb_in(g.scroll.y, size.h, view.h)
+    }
+}
+
+priv fn thumb_in(scroll: f64, content: f64, view: f64) -> Option<Thumb> {
+    if content <= view || view <= MIN_THUMB { return .None }
+    let len = std.f64.max(view * view / content, MIN_THUMB)
+    .Some(Thumb { at: scroll / (content - view) * (view - len), len })
 }

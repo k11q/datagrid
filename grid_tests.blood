@@ -68,10 +68,10 @@ test "an empty grid ignores movement" {
 test "dragging a column edge resizes that column until released" {
     let grid = sample()
     grid.apply(.GrabEdge(0), VIEW)
-    grid.apply(.DragEdge { x: 130.0 }, VIEW)
+    grid.apply(.Drag(point(130.0, 0.0)), VIEW)
     assert grid.layout.col_w(0) == 130.0
-    grid.apply(.DropEdge, VIEW)
-    grid.apply(.DragEdge { x: 60.0 }, VIEW)
+    grid.apply(.Drop, VIEW)
+    grid.apply(.Drag(point(60.0, 0.0)), VIEW)
     assert grid.layout.col_w(0) == 130.0
 }
 
@@ -79,24 +79,81 @@ test "shrinking a column keeps the scroll position inside the content" {
     let grid = sample()
     grid.apply(.Scroll { dx: 230.0, dy: 0.0 }, VIEW)
     grid.apply(.GrabEdge(2), VIEW)
-    grid.apply(.DragEdge { x: 200.0 }, VIEW)
+    grid.apply(.Drag(point(-30.0, 0.0)), VIEW)
     assert grid.scroll == point(80.0, 0.0)
 }
 
-test "the scroll thumb spans the track from top to bottom" {
+test "the scroll thumbs span their tracks from start to end" {
     let grid = sample()
-    let .Some(top) = grid.thumb(VIEW) else { assert false; return }
-    assert top == datagrid.Thumb { y: 0.0, h: datagrid.MIN_THUMB_H }
-    grid.apply(.Move(.Last), VIEW)
-    let .Some(bottom) = grid.thumb(VIEW) else { assert false; return }
-    assert bottom.y + bottom.h == VIEW.h
+    assert grid.thumb(.Y, VIEW) == .Some(datagrid.Thumb { at: 0.0, len: datagrid.MIN_THUMB })
+    grid.apply(.Scroll { dx: 1000000.0, dy: 1000000.0 }, VIEW)
+    let .Some(down) = grid.thumb(.Y, VIEW) else { assert false; return }
+    let .Some(across) = grid.thumb(.X, VIEW) else { assert false; return }
+    assert down.at + down.len == VIEW.h
+    assert across.at + across.len == VIEW.w
 }
 
-test "the scroll thumb is proportional to the visible share" {
-    let grid = datagrid.Grid.new(datagrid.Layout.new([100.0], 10, 20.0))
-    assert grid.thumb(VIEW) == .Some(datagrid.Thumb { y: 0.0, h: 50.0 })
+test "a scroll thumb is proportional to the visible share" {
+    let grid = datagrid.Grid.new(datagrid.Layout.new([240.0], 10, 20.0))
+    assert grid.thumb(.Y, VIEW) == .Some(datagrid.Thumb { at: 0.0, len: 50.0 })
+    assert grid.thumb(.X, VIEW) == .Some(datagrid.Thumb { at: 0.0, len: 60.0 })
 }
 
-test "there is no scroll thumb when every row fits" {
-    assert datagrid.Grid.new(datagrid.Layout.new([100.0], 5, 20.0)).thumb(VIEW) == .None
+test "there is no scroll thumb when everything fits" {
+    let grid = datagrid.Grid.new(datagrid.Layout.new([100.0], 5, 20.0))
+    assert grid.thumb(.Y, VIEW) == .None
+    assert grid.thumb(.X, VIEW) == .None
+}
+
+/// Rows 0..200 in a view of 100, so the thumb is 50 long with 50 of travel.
+priv fn half_visible() -> datagrid.Grid { datagrid.Grid.new(datagrid.Layout.new([240.0], 10, 20.0)) }
+
+test "pressing a scroll thumb does not move it" {
+    let grid = half_visible()
+    grid.apply(.Scroll { dx: 0.0, dy: 40.0 }, VIEW)
+    grid.apply(.GrabThumb { axis: .Y, at: 30.0 }, VIEW)
+    assert grid.scroll == point(0.0, 40.0)
+}
+
+test "a dragged scroll thumb follows the pointer and stops at the ends" {
+    let grid = half_visible()
+    grid.apply(.GrabThumb { axis: .Y, at: 10.0 }, VIEW)
+    grid.apply(.Drag(point(0.0, 35.0)), VIEW)
+    assert grid.scroll == point(0.0, 50.0)
+    grid.apply(.Drag(point(0.0, 900.0)), VIEW)
+    assert grid.scroll == point(0.0, 100.0)
+    grid.apply(.Drag(point(0.0, -900.0)), VIEW)
+    assert grid.scroll == point(0.0, 0.0)
+}
+
+test "the horizontal scroll thumb moves only sideways" {
+    let grid = half_visible()
+    grid.apply(.GrabThumb { axis: .X, at: 10.0 }, VIEW)
+    grid.apply(.Drag(point(40.0, 90.0)), VIEW)
+    assert grid.scroll == point(60.0, 0.0)
+}
+
+test "pressing the scroll track centres the thumb there" {
+    let grid = half_visible()
+    grid.apply(.GrabThumb { axis: .Y, at: 60.0 }, VIEW)
+    assert grid.scroll == point(0.0, 70.0)
+}
+
+test "a released scroll thumb stops following the pointer" {
+    let grid = half_visible()
+    grid.apply(.GrabThumb { axis: .Y, at: 10.0 }, VIEW)
+    grid.apply(.Drop, VIEW)
+    grid.apply(.Drag(point(0.0, 35.0)), VIEW)
+    assert grid.scroll == point(0.0, 0.0)
+}
+
+test "grabbing a scroll thumb that is not there does nothing" {
+    let grid = datagrid.Grid.new(datagrid.Layout.new([100.0], 5, 20.0))
+    grid.apply(.GrabThumb { axis: .Y, at: 10.0 }, VIEW)
+    assert grid.drag == .None
+}
+
+test "a view too short for a scroll thumb to move has none" {
+    let tiny = datagrid.Size { w: 120.0, h: datagrid.MIN_THUMB }
+    assert sample().thumb(.Y, tiny) == .None
 }

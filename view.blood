@@ -6,6 +6,9 @@ pub const HEADER_H: f64 = 28.0
 const FONT_PT: f32 = 12.0
 const CELL_PAD: f64 = 8.0
 const THUMB_W: f64 = 6.0
+const THUMB_MARGIN: f64 = 2.0
+/// How far from the grid's edge a press takes hold of a scrollbar.
+const TRACK_W: f64 = 14.0
 /// How close to a column edge the pointer must be to drag it.
 const GRAB_REACH: f64 = 4.0
 
@@ -52,15 +55,18 @@ pub fn view<Msg>(
                     paint_value(mut v, text(cell), area, advance, theme.text)
                 }
             }
-            if g.thumb(body) is .Some(thumb) {
-                let at = ui.Rect.new((body.w - THUMB_W - 2.0).to_f32(), thumb.y.to_f32(), THUMB_W.to_f32(), thumb.h.to_f32())
-                let _ = v.paint_rect(ui.PaintRect { at, fill: theme.muted.with_alpha(0.5), radius: 3.0 })
+            let inset = THUMB_W + THUMB_MARGIN
+            if g.thumb(.Y, body) is .Some(thumb) {
+                paint_thumb(mut v, Point { x: body.w - inset, y: thumb.at }, Size { w: THUMB_W, h: thumb.len }, theme)
+            }
+            if g.thumb(.X, body) is .Some(thumb) {
+                paint_thumb(mut v, Point { x: thumb.at, y: body.h - inset }, Size { w: thumb.len, h: THUMB_W }, theme)
             }
         }
         if g.cursor.row < g.layout.rows() && g.cursor.col < g.layout.cols() {
             v.describe(0, "${title(g.cursor.col)}, row ${g.cursor.row + 1}: ${text(g.cursor)}")
         }
-        v.on_input { move e => reply(body_action(g, e)) { action => send(action) } }
+        v.on_input { move e => reply(body_action(g, body, e)) { action => send(action) } }
     }
 }
 
@@ -70,23 +76,35 @@ priv fn reply<Msg>(action: Option<Action>, send: |Action| -> Msg) -> ui.Reply<Ms
 }
 
 priv fn head_action(g: Grid, e: ui.InputEvent) -> Option<Action> {
-    let x = e.x.to_f64() + g.scroll.x
+    if e.kind is .Down { button: .Left, .. } {
+        if g.layout.edge_near(e.x.to_f64() + g.scroll.x, GRAB_REACH) is .Some(col) { return .Some(.GrabEdge(col)) }
+        return .None
+    }
+    shared_action(g, e)
+}
+
+priv fn body_action(g: Grid, body: Size, e: ui.InputEvent) -> Option<Action> {
     match e.kind {
-        .Down { button: .Left, .. } => if g.layout.edge_near(x, GRAB_REACH) is .Some(col) { .Some(.GrabEdge(col)) } else { .None }
-        .Move if g.resizing is .Some(_) => .Some(.DragEdge { x })
-        .Up { .. } | .Cancel if g.resizing is .Some(_) => .Some(.DropEdge)
-        _ => .None
+        .Down { button: .Left, .. } => press_action(g, body, Point { x: e.x.to_f64(), y: e.y.to_f64() })
+        .Key { key, .. } => if step_for(key, e.mods) is .Some(step) { .Some(.Move(step)) } else { .None }
+        _ => shared_action(g, e)
     }
 }
 
-priv fn body_action(g: Grid, e: ui.InputEvent) -> Option<Action> {
+/// A press on a scrollbar takes hold of it; anywhere else it selects a cell.
+priv fn press_action(g: Grid, body: Size, at: Point) -> Option<Action> {
+    if at.x >= body.w - TRACK_W && g.thumb(.Y, body) is .Some(_) { return .Some(.GrabThumb { axis: .Y, at: at.y }) }
+    if at.y >= body.h - TRACK_W && g.thumb(.X, body) is .Some(_) { return .Some(.GrabThumb { axis: .X, at: at.x }) }
+    let content = Point { x: at.x + g.scroll.x, y: at.y + g.scroll.y }
+    if g.layout.cell_at(content) is .Some(cell) { .Some(.Select(cell)) } else { .None }
+}
+
+/// Scrolling and dragging work the same over the header and the rows.
+priv fn shared_action(g: Grid, e: ui.InputEvent) -> Option<Action> {
     match e.kind {
         .Wheel { dx, dy, .. } => .Some(.Scroll { dx: dx.to_f64(), dy: dy.to_f64() })
-        .Down { button: .Left, .. } => {
-            let at = Point { x: e.x.to_f64() + g.scroll.x, y: e.y.to_f64() + g.scroll.y }
-            if g.layout.cell_at(at) is .Some(cell) { .Some(.Select(cell)) } else { .None }
-        }
-        .Key { key, .. } => if step_for(key, e.mods) is .Some(step) { .Some(.Move(step)) } else { .None }
+        .Move if g.drag is .Some(_) => .Some(.Drag(Point { x: e.x.to_f64(), y: e.y.to_f64() }))
+        .Up { .. } | .Cancel if g.drag is .Some(_) => .Some(.Drop)
         _ => .None
     }
 }
@@ -133,6 +151,11 @@ priv fn paint_edge<Msg>(mut v: ui.View<Msg>, area: ui.Rect, theme: ui.Theme) {
     let bottom = ui.Rect.new(area.x, area.y + area.h - 1.0, area.w, 1.0)
     let _ = v.paint_rect(ui.PaintRect { at: right, fill: theme.border })
     let _ = v.paint_rect(ui.PaintRect { at: bottom, fill: theme.border })
+}
+
+priv fn paint_thumb<Msg>(mut v: ui.View<Msg>, from: Point, size: Size, theme: ui.Theme) {
+    let at = ui.Rect.new(from.x.to_f32(), from.y.to_f32(), size.w.to_f32(), size.h.to_f32())
+    let _ = v.paint_rect(ui.PaintRect { at, fill: theme.muted.with_alpha(0.5), radius: (THUMB_W / 2.0).to_f32() })
 }
 
 priv fn paint_value<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, advance: f64, color: ui.Color) {

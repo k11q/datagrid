@@ -98,12 +98,59 @@ test "only the cursor cell is highlighted" {
     assert marks[0] == ui.Rect.new(100.0, 40.0, 50.0, 20.0)
 }
 
-test "the scroll thumb ends at the bottom of the rows" {
+test "scroll thumbs are painted along the right and bottom edges" {
     let grid = sample()
-    grid.apply(.Move(.Last), datagrid.body_size(SIZE))
+    grid.apply(.Scroll { dx: 1000000.0, dy: 1000000.0 }, datagrid.body_size(SIZE))
     let paints = open(grid).slab.v.decl.paints.clone()
-    let thumb = paints[paints.len() - 1].mark.at
-    assert thumb.y + thumb.h == 100.0
+    let down = paints[paints.len() - 2].mark.at
+    let across = paints[paints.len() - 1].mark.at
+    assert (down.x + down.w, down.y + down.h) == (198.0, 100.0)
+    assert (across.x + across.w, across.y + across.h) == (200.0, 98.0)
+}
+
+test "dragging the right edge scrolls the rows and keeps the cursor" {
+    let grid = sample()
+    let scene = open(grid)
+    send(mut scene, mut grid, .Down { x: 195.0, y: 28.0 + 5.0 })
+    send(mut scene, mut grid, .Move { x: 60.0, y: 28.0 + 500.0 })
+    assert grid.scroll == datagrid.Point { x: 0.0, y: 19900.0 }
+    assert grid.cursor == at(0, 0)
+    send(mut scene, mut grid, .Up { x: 60.0, y: 28.0 + 500.0 })
+    send(mut scene, mut grid, .Move { x: 60.0, y: 28.0 })
+    assert grid.scroll == datagrid.Point { x: 0.0, y: 19900.0 }
+}
+
+test "dragging the bottom edge scrolls the columns" {
+    let grid = sample()
+    let scene = open(grid)
+    send(mut scene, mut grid, .Down { x: 5.0, y: 28.0 + 95.0 })
+    send(mut scene, mut grid, .Move { x: 900.0, y: 60.0 })
+    assert grid.scroll == datagrid.Point { x: 150.0, y: 0.0 }
+}
+
+test "edge cells can be clicked when there is nothing to scroll" {
+    let grid = datagrid.Grid.new(datagrid.Layout.new([100.0, 100.0], 5, 20.0))
+    let scene = open(grid)
+    send(mut scene, mut grid, .Down { x: 195.0, y: 28.0 + 95.0 })
+    assert grid.cursor == at(4, 1)
+}
+
+test "the wheel also scrolls while the pointer is over the header" {
+    let grid = sample()
+    let scene = open(grid)
+    send(mut scene, mut grid, .Wheel { x: 50.0, y: 10.0, dy: 40.0 })
+    assert grid.scroll == datagrid.Point { x: 0.0, y: 40.0 }
+}
+
+/// A two-finger swipe as macOS reports it: sixteenths of a point, in the direction content moves.
+test "a trackpad event from macOS scrolls the rows" {
+    let grid = sample()
+    let scene = open(grid)
+    let mods = ui.engine.pack_wheel_mods(ui.Mods {}, .Changed, .None, true)
+    let swipe = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods, a: 0, b: -640, t_ns: 0 }
+    let .Some(input) = swipe.input(50.0, 60.0) else { assert false; return }
+    send(mut scene, mut grid, input)
+    assert grid.scroll == datagrid.Point { x: 0.0, y: 40.0 }
 }
 
 test "screen readers get the cursor's column, row and value" {
@@ -159,7 +206,7 @@ test "pressing the middle of a header changes nothing" {
     send(mut scene, mut grid, .Down { x: 50.0, y: 10.0 })
     send(mut scene, mut grid, .Move { x: 80.0, y: 10.0 })
     assert grid.layout.col_w(0) == 100.0
-    assert grid.resizing == .None
+    assert grid.drag == .None
 }
 
 test "keys map to cursor steps" {
