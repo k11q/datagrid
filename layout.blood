@@ -1,0 +1,115 @@
+/// Where rows and columns sit, which are visible, and how a cell cursor moves.
+/// Positions are `f64` points: `f32` cannot hold exact offsets past 16.7 million.
+namespace datagrid
+
+/// The narrowest a column can be resized to, so its edge can still be grabbed.
+pub const MIN_COL_W: f64 = 24.0
+
+@derive(Copy, Eq, Show) pub struct Point { pub x: f64, pub y: f64 }
+@derive(Copy, Eq, Show) pub struct Size { pub w: f64, pub h: f64 }
+@derive(Copy, Eq, Show) pub struct Cell { pub row: u64, pub col: u64 }
+
+/// A half-open range of rows or columns.
+@derive(Copy, Eq, Show) pub struct Span { pub first: u64, pub end: u64 }
+
+pub fn Span.is_empty(s: Span) -> bool { s.first >= s.end }
+
+/// One keyboard movement of the cell cursor.
+@derive(Copy, Eq, Show)
+pub enum Step { Up, Down, Left, Right, PageUp, PageDown, RowStart, RowEnd, First, Last }
+
+/// Fixed-height rows and individually sized columns.
+pub struct Layout {
+    /// Column `i` spans `edges[i]..edges[i + 1]`, so there is always one more edge than columns.
+    priv edges: Vec<f64>
+    priv rows: u64
+    priv row_h: f64
+}
+
+pub fn Layout.new(widths: [f64], rows: u64, row_h: f64) -> Layout requires row_h > 0.0 {
+    let edges: Vec<f64> = [0.0]
+    for w in widths { edges.push(edges[edges.len() - 1] + std.f64.max(w, MIN_COL_W)) }
+    Layout { edges, rows, row_h }
+}
+
+pub fn Layout.rows(l: Layout) -> u64 { l.rows }
+pub fn Layout.cols(l: Layout) -> u64 { l.edges.len() - 1 }
+pub fn Layout.row_h(l: Layout) -> f64 { l.row_h }
+pub fn Layout.row_y(l: Layout, row: u64) -> f64 { row.to_f64() * l.row_h }
+pub fn Layout.col_x(l: Layout, col: u64) -> f64 { l.edges[col] }
+pub fn Layout.col_w(l: Layout, col: u64) -> f64 { l.edges[col + 1] - l.edges[col] }
+
+pub fn Layout.size(l: Layout) -> Size {
+    Size { w: l.edges[l.cols()], h: l.row_y(l.rows) }
+}
+
+/// The rows at least partly inside `y..y + h`.
+pub fn Layout.visible_rows(l: Layout, y: f64, h: f64) -> Span {
+    if h <= 0.0 { return Span { first: 0, end: 0 } }
+    Span {
+        first: std.num.min(std.f64.floor(y / l.row_h).to_u64(), l.rows)
+        end: std.num.min(std.f64.ceil((y + h) / l.row_h).to_u64(), l.rows)
+    }
+}
+
+/// The columns at least partly inside `x..x + w`.
+pub fn Layout.visible_cols(l: Layout, x: f64, w: f64) -> Span {
+    if w <= 0.0 { return Span { first: 0, end: 0 } }
+    let cols = l.cols()
+    Span {
+        first: std.slice.partition_point(l.edges[1..cols + 1]) { right => right <= x }
+        end: std.slice.partition_point(l.edges[0..cols]) { left => left < x + w }
+    }
+}
+
+/// The cell under a point in content coordinates.
+pub fn Layout.cell_at(l: Layout, p: Point) -> Option<Cell> {
+    let size = l.size()
+    if p.x < 0.0 || p.y < 0.0 || p.x >= size.w || p.y >= size.h { return .None }
+    let col = std.slice.partition_point(l.edges[1..l.cols() + 1]) { right => right <= p.x }
+    .Some(Cell { row: std.f64.floor(p.y / l.row_h).to_u64(), col })
+}
+
+/// The nearest scroll position that keeps `view` inside the content.
+pub fn Layout.clamp_scroll(l: Layout, scroll: Point, view: Size) -> Point {
+    let size = l.size()
+    Point {
+        x: std.f64.clamp(scroll.x, 0.0, std.f64.max(size.w - view.w, 0.0))
+        y: std.f64.clamp(scroll.y, 0.0, std.f64.max(size.h - view.h, 0.0))
+    }
+}
+
+/// Scrolls the least distance that shows `cell`. A cell larger than the view shows its start.
+pub fn Layout.reveal(l: Layout, cell: Cell, scroll: Point, view: Size) -> Point {
+    Point {
+        x: reveal_axis(l.col_x(cell.col), l.col_w(cell.col), scroll.x, view.w)
+        y: reveal_axis(l.row_y(cell.row), l.row_h, scroll.y, view.h)
+    }
+}
+
+priv fn reveal_axis(start: f64, len: f64, scroll: f64, view: f64) -> f64 {
+    std.f64.min(std.f64.max(scroll, start + len - view), start)
+}
+
+pub fn Layout.resize_col(mut l: Layout, col: u64, w: f64) {
+    let shift = std.f64.max(w, MIN_COL_W) - l.col_w(col)
+    for i in col + 1..l.edges.len() { l.edges[i] += shift }
+}
+
+/// Moves the cursor, stopping at the edges. `page` is the number of rows in a page step.
+pub fn Layout.step(l: Layout, from: Cell, step: Step, page: u64) -> Cell {
+    let last_row = l.rows.saturating_sub(1)
+    let last_col = l.cols().saturating_sub(1)
+    match step {
+        .Up => Cell { row: from.row.saturating_sub(1), ..from }
+        .Down => Cell { row: std.num.min(from.row + 1, last_row), ..from }
+        .Left => Cell { col: from.col.saturating_sub(1), ..from }
+        .Right => Cell { col: std.num.min(from.col + 1, last_col), ..from }
+        .PageUp => Cell { row: from.row.saturating_sub(page), ..from }
+        .PageDown => Cell { row: std.num.min(from.row + page, last_row), ..from }
+        .RowStart => Cell { col: 0, ..from }
+        .RowEnd => Cell { col: last_col, ..from }
+        .First => Cell { row: 0, ..from }
+        .Last => Cell { row: last_row, ..from }
+    }
+}

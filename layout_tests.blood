@@ -1,0 +1,163 @@
+namespace datagrid.layout_tests
+
+/// Columns at 0..100, 100..150 and 150..350; 1000 rows of 20.
+priv fn sample() -> datagrid.Layout { datagrid.Layout.new([100.0, 50.0, 200.0], 1000, 20.0) }
+
+const VIEW: datagrid.Size = datagrid.Size { w: 120.0, h: 100.0 }
+
+priv fn at(row: u64, col: u64) -> datagrid.Cell { datagrid.Cell { row, col } }
+priv fn point(x: f64, y: f64) -> datagrid.Point { datagrid.Point { x, y } }
+priv fn span(first: u64, end: u64) -> datagrid.Span { datagrid.Span { first, end } }
+
+test "content size covers every row and column" {
+    assert sample().size() == datagrid.Size { w: 350.0, h: 20000.0 }
+}
+
+test "an empty grid has no size, cells or visible spans" {
+    let empty = datagrid.Layout.new([], 0, 20.0)
+    assert empty.size() == datagrid.Size { w: 0.0, h: 0.0 }
+    assert empty.cell_at(point(0.0, 0.0)) == .None
+    assert empty.visible_rows(0.0, 100.0) == span(0, 0)
+    assert empty.visible_cols(0.0, 100.0) == span(0, 0)
+}
+
+test "visible rows include partly shown rows and exclude touching ones" {
+    let grid = sample()
+    assert grid.visible_rows(0.0, 100.0) == span(0, 5)
+    assert grid.visible_rows(10.0, 100.0) == span(0, 6)
+    assert grid.visible_rows(20.0, 100.0) == span(1, 6)
+}
+
+test "visible rows stop at the last row" {
+    assert sample().visible_rows(19950.0, 100.0) == span(997, 1000)
+    assert sample().visible_rows(50000.0, 100.0) == span(1000, 1000)
+}
+
+test "visible columns include partly shown columns and exclude touching ones" {
+    let grid = sample()
+    assert grid.visible_cols(0.0, 100.0) == span(0, 1)
+    assert grid.visible_cols(99.0, 2.0) == span(0, 2)
+    assert grid.visible_cols(100.0, 60.0) == span(1, 3)
+    assert grid.visible_cols(400.0, 60.0) == span(3, 3)
+}
+
+test "a zero-sized view shows nothing" {
+    assert sample().visible_rows(40.0, 0.0).is_empty()
+    assert sample().visible_cols(40.0, 0.0).is_empty()
+}
+
+test "a point maps to the cell that starts at or before it" {
+    let grid = sample()
+    assert grid.cell_at(point(0.0, 0.0)) == .Some(at(0, 0))
+    assert grid.cell_at(point(99.9, 19.9)) == .Some(at(0, 0))
+    assert grid.cell_at(point(100.0, 20.0)) == .Some(at(1, 1))
+    assert grid.cell_at(point(349.9, 19999.9)) == .Some(at(999, 2))
+}
+
+test "a point outside the content has no cell" {
+    let grid = sample()
+    assert grid.cell_at(point(-0.1, 0.0)) == .None
+    assert grid.cell_at(point(0.0, -0.1)) == .None
+    assert grid.cell_at(point(350.0, 0.0)) == .None
+    assert grid.cell_at(point(0.0, 20000.0)) == .None
+}
+
+test "scrolling is limited to the content" {
+    let grid = sample()
+    assert grid.clamp_scroll(point(-5.0, -5.0), VIEW) == point(0.0, 0.0)
+    assert grid.clamp_scroll(point(10.0, 30.0), VIEW) == point(10.0, 30.0)
+    assert grid.clamp_scroll(point(9999.0, 99999.0), VIEW) == point(230.0, 19900.0)
+}
+
+test "content smaller than the view does not scroll" {
+    let small = datagrid.Layout.new([10.0], 1, 20.0)
+    assert small.clamp_scroll(point(50.0, 50.0), VIEW) == point(0.0, 0.0)
+}
+
+test "revealing a visible cell keeps the scroll position" {
+    assert sample().reveal(at(2, 0), point(0.0, 10.0), VIEW) == point(0.0, 10.0)
+}
+
+test "revealing a hidden cell scrolls the least distance" {
+    let grid = sample()
+    assert grid.reveal(at(5, 0), point(0.0, 0.0), VIEW) == point(0.0, 20.0)
+    assert grid.reveal(at(3, 0), point(0.0, 100.0), VIEW) == point(0.0, 60.0)
+    assert grid.reveal(at(0, 1), point(0.0, 0.0), VIEW) == point(30.0, 0.0)
+}
+
+test "revealing a column wider than the view shows its start" {
+    assert sample().reveal(at(0, 2), point(0.0, 0.0), VIEW) == point(150.0, 0.0)
+}
+
+test "resizing a column moves only the columns after it" {
+    let grid = sample()
+    grid.resize_col(1, 80.0)
+    assert grid.col_x(1) == 100.0
+    assert grid.col_w(1) == 80.0
+    assert grid.col_x(2) == 180.0
+    assert grid.col_w(2) == 200.0
+}
+
+test "a column cannot be made too narrow to grab" {
+    let grid = sample()
+    grid.resize_col(0, -40.0)
+    assert grid.col_w(0) == datagrid.MIN_COL_W
+}
+
+test "arrow steps move one cell and stop at the edges" {
+    let grid = sample()
+    assert grid.step(at(5, 1), .Up, 10) == at(4, 1)
+    assert grid.step(at(5, 1), .Down, 10) == at(6, 1)
+    assert grid.step(at(5, 1), .Left, 10) == at(5, 0)
+    assert grid.step(at(5, 1), .Right, 10) == at(5, 2)
+    assert grid.step(at(0, 0), .Up, 10) == at(0, 0)
+    assert grid.step(at(0, 0), .Left, 10) == at(0, 0)
+    assert grid.step(at(999, 2), .Down, 10) == at(999, 2)
+    assert grid.step(at(999, 2), .Right, 10) == at(999, 2)
+}
+
+test "page and end steps jump and stop at the edges" {
+    let grid = sample()
+    assert grid.step(at(5, 1), .PageDown, 10) == at(15, 1)
+    assert grid.step(at(5, 1), .PageUp, 10) == at(0, 1)
+    assert grid.step(at(995, 1), .PageDown, 10) == at(999, 1)
+    assert grid.step(at(5, 1), .RowStart, 10) == at(5, 0)
+    assert grid.step(at(5, 1), .RowEnd, 10) == at(5, 2)
+    assert grid.step(at(5, 1), .First, 10) == at(0, 1)
+    assert grid.step(at(5, 1), .Last, 10) == at(999, 1)
+}
+
+test "stepping in an empty grid stays at the origin" {
+    assert datagrid.Layout.new([], 0, 20.0).step(at(0, 0), .Down, 10) == at(0, 0)
+    assert datagrid.Layout.new([], 0, 20.0).step(at(0, 0), .RowEnd, 10) == at(0, 0)
+}
+
+test "ten million rows keep pixel-exact positions" {
+    let huge = datagrid.Layout.new([100.0], 10000000, 24.0)
+    assert huge.row_y(9999999) == 239999976.0
+    assert huge.cell_at(point(0.0, 239999975.0)) == .Some(at(9999998, 0))
+    assert huge.cell_at(point(0.0, 239999976.0)) == .Some(at(9999999, 0))
+}
+
+/// The obvious linear scan that the binary search must agree with.
+priv fn scan_cols(widths: [f64], x: f64, w: f64) -> datagrid.Span {
+    let first = widths.len()
+    let end = widths.len()
+    let left = 0.0
+    for i in 0..widths.len() {
+        let right = left + widths[i]
+        if first == widths.len() && right > x { first = i }
+        if end == widths.len() && left >= x + w { end = i }
+        left = right
+    }
+    datagrid.Span { first, end: std.num.max(first, end) }
+}
+
+test "visible columns agree with a linear scan" {
+    verify.property(seed: 7, trials: 500) { mut t =>
+        let widths = [(24 + t.pick(200)).to_f64() for _ in 0..t.pick(12)]
+        let x = t.pick(2400).to_f64()
+        let w = (1 + t.pick(900)).to_f64()
+        datagrid.Layout.new(widths, 1, 20.0).visible_cols(x, w) == scan_cols(widths, x, w)
+    }
+}
