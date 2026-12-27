@@ -1,0 +1,62 @@
+/// The state of one grid and the actions that change it.
+namespace datagrid
+
+pub const MIN_THUMB_H: f64 = 24.0
+
+pub struct Grid {
+    pub layout: Layout
+    pub scroll: Point = Point { x: 0.0, y: 0.0 }
+    pub cursor: Cell = Cell { row: 0, col: 0 }
+    /// The column whose right edge is being dragged.
+    pub resizing: Option<u64> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Action {
+    Scroll { dx: f64, dy: f64 }
+    Select(Cell)
+    Move(Step)
+    GrabEdge(u64)
+    /// `x` is in content coordinates.
+    DragEdge { x: f64 }
+    DropEdge
+}
+
+/// Where the vertical scroll thumb sits, relative to the top of the rows.
+@derive(Copy, Eq, Show) pub struct Thumb { pub y: f64, pub h: f64 }
+
+pub fn Grid.new(move layout: Layout) -> Grid { Grid { layout } }
+
+/// Applies one action. `view` is the size of the area that shows rows.
+pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
+    match action {
+        .Scroll { dx, dy } => {
+            g.scroll = g.layout.clamp_scroll(Point { x: g.scroll.x + dx, y: g.scroll.y + dy }, view)
+        }
+        .Select(cell) => g.move_to(cell, view)
+        .Move(step) => {
+            let page = std.num.max(std.f64.floor(view.h / g.layout.row_h()).to_u64(), 1)
+            g.move_to(g.layout.step(g.cursor, step, page), view)
+        }
+        .GrabEdge(col) => g.resizing = .Some(col)
+        .DragEdge { x } => if g.resizing is .Some(col) {
+            g.layout.resize_col(col, x - g.layout.col_x(col))
+            g.scroll = g.layout.clamp_scroll(g.scroll, view)
+        }
+        .DropEdge => g.resizing = .None
+    }
+}
+
+priv fn Grid.move_to(mut g: Grid, cell: Cell, view: Size) {
+    if cell.row >= g.layout.rows() || cell.col >= g.layout.cols() { return }
+    g.cursor = cell
+    g.scroll = g.layout.reveal(cell, g.scroll, view)
+}
+
+/// `None` when every row fits in `view`.
+pub fn Grid.thumb(g: Grid, view: Size) -> Option<Thumb> {
+    let content = g.layout.size().h
+    if content <= view.h { return .None }
+    let h = std.f64.min(std.f64.max(view.h * view.h / content, MIN_THUMB_H), view.h)
+    .Some(Thumb { y: g.scroll.y / (content - view.h) * (view.h - h), h })
+}

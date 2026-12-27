@@ -70,6 +70,12 @@ pub fn Layout.cell_at(l: Layout, p: Point) -> Option<Cell> {
     .Some(Cell { row: std.f64.floor(p.y / l.row_h).to_u64(), col })
 }
 
+/// The column whose right edge is within `reach` of `x`.
+pub fn Layout.edge_near(l: Layout, x: f64, reach: f64) -> Option<u64> {
+    let col = std.slice.partition_point(l.edges[1..l.edges.len()]) { right => right < x - reach }
+    if col < l.cols() && l.edges[col + 1] <= x + reach { .Some(col) } else { .None }
+}
+
 /// The nearest scroll position that keeps `view` inside the content.
 pub fn Layout.clamp_scroll(l: Layout, scroll: Point, view: Size) -> Point {
     let size = l.size()

@@ -1,0 +1,102 @@
+namespace datagrid.grid_tests
+
+const VIEW: datagrid.Size = datagrid.Size { w: 120.0, h: 100.0 }
+
+/// Columns at 0..100, 100..150 and 150..350; 1000 rows of 20.
+priv fn sample() -> datagrid.Grid {
+    datagrid.Grid.new(datagrid.Layout.new([100.0, 50.0, 200.0], 1000, 20.0))
+}
+
+priv fn at(row: u64, col: u64) -> datagrid.Cell { datagrid.Cell { row, col } }
+priv fn point(x: f64, y: f64) -> datagrid.Point { datagrid.Point { x, y } }
+
+test "a new grid starts at the top left" {
+    let grid = sample()
+    assert grid.cursor == at(0, 0)
+    assert grid.scroll == point(0.0, 0.0)
+}
+
+test "scrolling moves the view and stops at the content's edges" {
+    let grid = sample()
+    grid.apply(.Scroll { dx: 10.0, dy: 30.0 }, VIEW)
+    assert grid.scroll == point(10.0, 30.0)
+    grid.apply(.Scroll { dx: -50.0, dy: 1000000.0 }, VIEW)
+    assert grid.scroll == point(0.0, 19900.0)
+}
+
+test "scrolling leaves the cursor where it was" {
+    let grid = sample()
+    grid.apply(.Select(at(2, 1)), VIEW)
+    grid.apply(.Scroll { dx: 0.0, dy: 500.0 }, VIEW)
+    assert grid.cursor == at(2, 1)
+}
+
+test "selecting a partly hidden cell reveals it" {
+    let grid = sample()
+    grid.apply(.Select(at(5, 0)), VIEW)
+    assert grid.cursor == at(5, 0)
+    assert grid.scroll == point(0.0, 20.0)
+}
+
+test "moving past the bottom scrolls with the cursor" {
+    let grid = sample()
+    for _ in 0..6u64 { grid.apply(.Move(.Down), VIEW) }
+    assert grid.cursor == at(6, 0)
+    assert grid.scroll == point(0.0, 40.0)
+}
+
+test "a page step moves by the rows that fit" {
+    let grid = sample()
+    grid.apply(.Move(.PageDown), VIEW)
+    assert grid.cursor == at(5, 0)
+}
+
+test "a page step still moves when no full row fits" {
+    let grid = sample()
+    grid.apply(.Move(.PageDown), datagrid.Size { w: 120.0, h: 5.0 })
+    assert grid.cursor == at(1, 0)
+}
+
+test "an empty grid ignores movement" {
+    let grid = datagrid.Grid.new(datagrid.Layout.new([], 0, 20.0))
+    grid.apply(.Move(.Down), VIEW)
+    grid.apply(.Move(.RowEnd), VIEW)
+    assert grid.cursor == at(0, 0)
+    assert grid.scroll == point(0.0, 0.0)
+}
+
+test "dragging a column edge resizes that column until released" {
+    let grid = sample()
+    grid.apply(.GrabEdge(0), VIEW)
+    grid.apply(.DragEdge { x: 130.0 }, VIEW)
+    assert grid.layout.col_w(0) == 130.0
+    grid.apply(.DropEdge, VIEW)
+    grid.apply(.DragEdge { x: 60.0 }, VIEW)
+    assert grid.layout.col_w(0) == 130.0
+}
+
+test "shrinking a column keeps the scroll position inside the content" {
+    let grid = sample()
+    grid.apply(.Scroll { dx: 230.0, dy: 0.0 }, VIEW)
+    grid.apply(.GrabEdge(2), VIEW)
+    grid.apply(.DragEdge { x: 200.0 }, VIEW)
+    assert grid.scroll == point(80.0, 0.0)
+}
+
+test "the scroll thumb spans the track from top to bottom" {
+    let grid = sample()
+    let .Some(top) = grid.thumb(VIEW) else { assert false; return }
+    assert top == datagrid.Thumb { y: 0.0, h: datagrid.MIN_THUMB_H }
+    grid.apply(.Move(.Last), VIEW)
+    let .Some(bottom) = grid.thumb(VIEW) else { assert false; return }
+    assert bottom.y + bottom.h == VIEW.h
+}
+
+test "the scroll thumb is proportional to the visible share" {
+    let grid = datagrid.Grid.new(datagrid.Layout.new([100.0], 10, 20.0))
+    assert grid.thumb(VIEW) == .Some(datagrid.Thumb { y: 0.0, h: 50.0 })
+}
+
+test "there is no scroll thumb when every row fits" {
+    assert datagrid.Grid.new(datagrid.Layout.new([100.0], 5, 20.0)).thumb(VIEW) == .None
+}

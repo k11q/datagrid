@@ -104,6 +104,15 @@ test "a column cannot be made too narrow to grab" {
     assert grid.col_w(0) == datagrid.MIN_COL_W
 }
 
+test "a column edge is found within reach on either side" {
+    let grid = sample()
+    assert grid.edge_near(96.0, 4.0) == .Some(0)
+    assert grid.edge_near(104.0, 4.0) == .Some(0)
+    assert grid.edge_near(350.0, 4.0) == .Some(2)
+    assert grid.edge_near(95.9, 4.0) == .None
+    assert grid.edge_near(0.0, 4.0) == .None
+}
+
 test "arrow steps move one cell and stop at the edges" {
     let grid = sample()
     assert grid.step(at(5, 1), .Up, 10) == at(4, 1)
