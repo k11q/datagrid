@@ -1,0 +1,196 @@
+namespace datagrid.view_tests
+
+const SIZE: datagrid.Size = datagrid.Size { w: 200.0, h: 128.0 }
+
+priv fn at(row: u64, col: u64) -> datagrid.Cell { datagrid.Cell { row, col } }
+
+/// Columns at 0..100, 100..150 and 150..350; 1000 rows of 20, five of them visible.
+priv fn sample() -> datagrid.Grid {
+    datagrid.Grid.new(datagrid.Layout.new([100.0, 50.0, 200.0], 1000, 20.0))
+}
+
+priv fn draw(g: datagrid.Grid, mut v: ui.View<datagrid.Action>) {
+    datagrid.view(mut v, "grid", g, SIZE, ui.Theme.dark(),
+        { col => "col${col}" },
+        { cell => "r${cell.row}c${cell.col}" },
+        { action => action })
+}
+
+priv fn on(mut g: datagrid.Grid, move action: datagrid.Action, move cmds: ui.Cmds<datagrid.Action>) -> ui.Cmds<datagrid.Action> {
+    g.apply(action, datagrid.body_size(SIZE))
+    move cmds
+}
+
+priv fn open(g: datagrid.Grid) -> ui.Scene<datagrid.Action> {
+    let scene = ui.Scene.open<datagrid.Action>(16, 200.0, 128.0)
+    render(mut scene, g)
+    scene
+}
+
+priv fn render(mut scene: ui.Scene<datagrid.Action>, g: datagrid.Grid) {
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(g, mut shell, ui.OutlineText {}, draw)
+}
+
+priv fn send(mut scene: ui.Scene<datagrid.Action>, mut g: datagrid.Grid, input: ui.Input) {
+    scene.input_with(mut g, input, draw, on)
+    render(mut scene, g)
+}
+
+/// Every text painted in the last frame, in order.
+priv fn painted(scene: ui.Scene<datagrid.Action>) -> Vec<str> {
+    let bytes = scene.slab.v.decl.bytes.view_of()
+    [std.text.from_utf8_lossy(bytes[t.byte_off.to_u64()..(t.byte_off + t.byte_len).to_u64()])
+        for t in scene.slab.v.decl.paint_texts]
+}
+
+/// The top left of a painted text, rounded to a tenth of a point.
+priv fn text_origin(scene: ui.Scene<datagrid.Action>, wanted: str) -> Option<(f64, f64)> {
+    let texts = painted(scene)
+    for i in 0..texts.len() {
+        let mark = scene.slab.v.decl.paint_texts[i]
+        if texts[i] == wanted { return .Some((tenths(mark.x), tenths(mark.y))) }
+    }
+    .None
+}
+
+priv fn tenths(x: f32) -> f64 { std.f64.round(x.to_f64() * 10.0) / 10.0 }
+
+test "only visible headers and cells are painted" {
+    let texts = painted(open(sample()))
+    assert texts.len() == 3 + 5 * 3
+    assert texts[0] == "col0"
+    assert texts[3] == "r0c0"
+    assert texts[17] == "r4c2"
+}
+
+test "the number of painted cells does not grow with the row count" {
+    let huge = datagrid.Grid.new(datagrid.Layout.new([100.0], 10000000, 20.0))
+    assert painted(open(huge)).len() == 1 + 5
+}
+
+test "the wheel scrolls the rows under a fixed header" {
+    let grid = sample()
+    let scene = open(grid)
+    send(mut scene, mut grid, .Wheel { x: 50.0, y: 60.0, dy: 40.0 })
+    assert grid.scroll == datagrid.Point { x: 0.0, y: 40.0 }
+    let texts = painted(scene)
+    assert texts[0] == "col0"
+    assert texts[3] == "r2c0"
+}
+
+test "cells are painted at their column and row, moved by the scroll position" {
+    let grid = sample()
+    let scene = open(grid)
+    assert text_origin(scene, "r1c1") == .Some((108.0, 21.6))
+    send(mut scene, mut grid, .Wheel { x: 50.0, y: 60.0, dy: 10.0, dx: 30.0 })
+    assert grid.scroll == datagrid.Point { x: 30.0, y: 10.0 }
+    assert text_origin(scene, "r1c1") == .Some((78.0, 11.6))
+    assert text_origin(scene, "col1") == .Some((78.0, 5.6))
+}
+
+test "only the cursor cell is highlighted" {
+    let grid = sample()
+    grid.apply(.Select(at(2, 1)), datagrid.body_size(SIZE))
+    let fill = ui.Theme.dark().accent.with_alpha(0.35)
+    let marks = [p.mark.at for p in open(grid).slab.v.decl.paints if p.mark.fill == fill]
+    assert marks.len() == 1
+    assert marks[0] == ui.Rect.new(100.0, 40.0, 50.0, 20.0)
+}
+
+test "the scroll thumb ends at the bottom of the rows" {
+    let grid = sample()
+    grid.apply(.Move(.Last), datagrid.body_size(SIZE))
+    let paints = open(grid).slab.v.decl.paints.clone()
+    let thumb = paints[paints.len() - 1].mark.at
+    assert thumb.y + thumb.h == 100.0
+}
+
+test "screen readers get the cursor's column, row and value" {
+    let grid = sample()
+    let scene = open(grid)
+    send(mut scene, mut grid, .Down { x: 120.0, y: 28.0 + 45.0 })
+    assert scene.a11y.speak(ui.key("grid").child("body")).contains("col1, row 3: r2c1")
+}
+
+test "clicking a cell selects it, allowing for the header and scroll" {
+    let grid = sample()
+    let scene = open(grid)
+    send(mut scene, mut grid, .Wheel { x: 50.0, y: 60.0, dy: 40.0 })
+    send(mut scene, mut grid, .Down { x: 120.0, y: 28.0 + 25.0 })
+    send(mut scene, mut grid, .Up { x: 120.0, y: 28.0 + 25.0 })
+    assert grid.cursor == at(3, 1)
+}
+
+test "arrow keys move the cursor once the grid is clicked" {
+    let grid = sample()
+    let scene = open(grid)
+    send(mut scene, mut grid, .Down { x: 10.0, y: 40.0 })
+    send(mut scene, mut grid, .Up { x: 10.0, y: 40.0 })
+    send(mut scene, mut grid, .Key { key: .Down })
+    send(mut scene, mut grid, .Key { key: .Right })
+    assert grid.cursor == at(1, 1)
+    send(mut scene, mut grid, .Key { key: .Down, mods: ui.Mods { cmd: true } })
+    assert grid.cursor == at(999, 1)
+}
+
+test "dragging a header edge resizes the column" {
+    let grid = sample()
+    let scene = open(grid)
+    send(mut scene, mut grid, .Down { x: 99.0, y: 10.0 })
+    send(mut scene, mut grid, .Move { x: 140.0, y: 10.0 })
+    send(mut scene, mut grid, .Up { x: 140.0, y: 10.0 })
+    send(mut scene, mut grid, .Move { x: 170.0, y: 10.0 })
+    assert grid.layout.col_w(0) == 140.0
+}
+
+test "a header edge can be dragged after scrolling sideways" {
+    let grid = sample()
+    let scene = open(grid)
+    send(mut scene, mut grid, .Wheel { x: 50.0, y: 60.0, dy: 0.0, dx: 30.0 })
+    send(mut scene, mut grid, .Down { x: 70.0, y: 10.0 })
+    send(mut scene, mut grid, .Move { x: 90.0, y: 10.0 })
+    assert grid.layout.col_w(0) == 120.0
+}
+
+test "pressing the middle of a header changes nothing" {
+    let grid = sample()
+    let scene = open(grid)
+    send(mut scene, mut grid, .Down { x: 50.0, y: 10.0 })
+    send(mut scene, mut grid, .Move { x: 80.0, y: 10.0 })
+    assert grid.layout.col_w(0) == 100.0
+    assert grid.resizing == .None
+}
+
+test "keys map to cursor steps" {
+    let none = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    assert datagrid.step_for(.Up, none) == .Some(.Up)
+    assert datagrid.step_for(.PageDown, none) == .Some(.PageDown)
+    assert datagrid.step_for(.Home, none) == .Some(.RowStart)
+    assert datagrid.step_for(.End, none) == .Some(.RowEnd)
+    assert datagrid.step_for(.Left, cmd) == .Some(.RowStart)
+    assert datagrid.step_for(.Right, cmd) == .Some(.RowEnd)
+    assert datagrid.step_for(.Up, cmd) == .Some(.First)
+    assert datagrid.step_for(.Down, cmd) == .Some(.Last)
+    assert datagrid.step_for(.Enter, none) == .None
+    assert datagrid.step_for(.PageDown, cmd) == .None
+}
+
+test "long values are shortened to their column" {
+    assert datagrid.cell_text("short", 10) == "short"
+    assert datagrid.cell_text("a much longer value", 10) == "a much lo…"
+}
+
+test "line breaks and tabs cannot break the row" {
+    assert datagrid.cell_text("one\ntwo\tthree", 20) == "one two three"
+}
+
+test "an empty grid draws nothing and survives input" {
+    let grid = datagrid.Grid.new(datagrid.Layout.new([], 0, 20.0))
+    let scene = open(grid)
+    send(mut scene, mut grid, .Down { x: 10.0, y: 40.0 })
+    send(mut scene, mut grid, .Key { key: .Down })
+    assert painted(scene).is_empty()
+    assert grid.cursor == at(0, 0)
+}

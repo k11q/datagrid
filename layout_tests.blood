@@ -42,7 +42,7 @@ test "visible columns include partly shown columns and exclude touching ones" {
 }
 
 test "a zero-sized view shows nothing" {
-    assert sample().visible_rows(40.0, 0.0).is_empty()
+    assert sample().visible_rows(45.0, 0.0).is_empty()
     assert sample().visible_cols(40.0, 0.0).is_empty()
 }
 

@@ -1,0 +1,145 @@
+/// Paints a grid and turns pointer and keyboard input into actions.
+namespace datagrid
+
+pub const HEADER_H: f64 = 28.0
+
+const FONT_PT: f32 = 12.0
+const CELL_PAD: f64 = 8.0
+const THUMB_W: f64 = 6.0
+/// How close to a column edge the pointer must be to drag it.
+const GRAB_REACH: f64 = 4.0
+
+/// The part of a `size` grid that shows rows.
+pub fn body_size(size: Size) -> Size { Size { h: std.f64.max(size.h - HEADER_H, 0.0), ..size } }
+
+/// Draws `g` at a fixed `size`. `title` and `text` are called only for what is visible.
+pub fn view<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    g: Grid,
+    size: Size,
+    theme: ui.Theme,
+    title: |u64| -> str,
+    text: |Cell| -> str,
+    send: |Action| -> Msg,
+) {
+    let body = body_size(size)
+    let rows = g.layout.visible_rows(g.scroll.y, body.h)
+    let cols = g.layout.visible_cols(g.scroll.x, body.w)
+    let advance = v.measure_text("0", font()).to_f64()
+    let head_style = v.style(ui.Style { bg: .Some(theme.surface), clip_children: true })
+    let body_style = v.style(ui.Style { bg: .Some(theme.bg), clip_children: true })
+
+    v.col(key, ui.Box { w: .Fixed(size.w.to_f32()), h: .Fixed(size.h.to_f32()) }) { mut v =>
+        v.stack("head", ui.Box { h: .Fixed(HEADER_H.to_f32()), style: head_style }) { mut v =>
+            for col in cols.first..cols.end {
+                let area = g.cell_rect(col, 0.0, HEADER_H)
+                paint_edge(mut v, area, theme)
+                paint_value(mut v, title(col), area, advance, theme.muted)
+            }
+        }
+        v.on_input { move e => reply(head_action(g, e)) { action => send(action) } }
+
+        v.stack("body", ui.Box { h: .Fixed(body.h.to_f32()), style: body_style }) { mut v =>
+            for row in rows.first..rows.end {
+                for col in cols.first..cols.end {
+                    let cell = Cell { row, col }
+                    let area = g.cell_rect(col, g.layout.row_y(row) - g.scroll.y, g.layout.row_h())
+                    if cell == g.cursor {
+                        let _ = v.paint_rect(ui.PaintRect { at: area, fill: theme.accent.with_alpha(0.35) })
+                    }
+                    paint_edge(mut v, area, theme)
+                    paint_value(mut v, text(cell), area, advance, theme.text)
+                }
+            }
+            if g.thumb(body) is .Some(thumb) {
+                let at = ui.Rect.new((body.w - THUMB_W - 2.0).to_f32(), thumb.y.to_f32(), THUMB_W.to_f32(), thumb.h.to_f32())
+                let _ = v.paint_rect(ui.PaintRect { at, fill: theme.muted.with_alpha(0.5), radius: 3.0 })
+            }
+        }
+        if g.cursor.row < g.layout.rows() && g.cursor.col < g.layout.cols() {
+            v.describe(0, "${title(g.cursor.col)}, row ${g.cursor.row + 1}: ${text(g.cursor)}")
+        }
+        v.on_input { move e => reply(body_action(g, e)) { action => send(action) } }
+    }
+}
+
+@inline
+priv fn reply<Msg>(action: Option<Action>, send: |Action| -> Msg) -> ui.Reply<Msg> {
+    match action { .Some(a) => .Send(send(a)), .None => .Pass }
+}
+
+priv fn head_action(g: Grid, e: ui.InputEvent) -> Option<Action> {
+    let x = e.x.to_f64() + g.scroll.x
+    match e.kind {
+        .Down { button: .Left, .. } => if g.layout.edge_near(x, GRAB_REACH) is .Some(col) { .Some(.GrabEdge(col)) } else { .None }
+        .Move if g.resizing is .Some(_) => .Some(.DragEdge { x })
+        .Up { .. } | .Cancel if g.resizing is .Some(_) => .Some(.DropEdge)
+        _ => .None
+    }
+}
+
+priv fn body_action(g: Grid, e: ui.InputEvent) -> Option<Action> {
+    match e.kind {
+        .Wheel { dx, dy, .. } => .Some(.Scroll { dx: dx.to_f64(), dy: dy.to_f64() })
+        .Down { button: .Left, .. } => {
+            let at = Point { x: e.x.to_f64() + g.scroll.x, y: e.y.to_f64() + g.scroll.y }
+            if g.layout.cell_at(at) is .Some(cell) { .Some(.Select(cell)) } else { .None }
+        }
+        .Key { key, .. } => if step_for(key, e.mods) is .Some(step) { .Some(.Move(step)) } else { .None }
+        _ => .None
+    }
+}
+
+/// The cursor movement for a key, using macOS conventions for Command.
+pub fn step_for(key: ui.KeyIn, mods: ui.Mods) -> Option<Step> {
+    if mods.cmd {
+        return match key {
+            .Up => .Some(.First)
+            .Down => .Some(.Last)
+            .Left => .Some(.RowStart)
+            .Right => .Some(.RowEnd)
+            _ => .None
+        }
+    }
+    match key {
+        .Up => .Some(.Up)
+        .Down => .Some(.Down)
+        .Left => .Some(.Left)
+        .Right => .Some(.Right)
+        .PageUp => .Some(.PageUp)
+        .PageDown => .Some(.PageDown)
+        .Home => .Some(.RowStart)
+        .End => .Some(.RowEnd)
+        _ => .None
+    }
+}
+
+/// `value` on one line, shortened to `width` characters.
+pub fn cell_text(value: str, width: u64) -> str {
+    let line = value.replace_ascii_byte(10u8, 32u8).replace_ascii_byte(13u8, 32u8).replace_ascii_byte(9u8, 32u8)
+    ui.tokens.fit(line, width, .Right)
+}
+
+/// Where a cell is painted. Subtracting before narrowing to `f32` keeps far rows sharp.
+priv fn Grid.cell_rect(g: Grid, col: u64, y: f64, h: f64) -> ui.Rect {
+    ui.Rect.new((g.layout.col_x(col) - g.scroll.x).to_f32(), y.to_f32(), g.layout.col_w(col).to_f32(), h.to_f32())
+}
+
+priv fn font() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MONO) }
+
+priv fn paint_edge<Msg>(mut v: ui.View<Msg>, area: ui.Rect, theme: ui.Theme) {
+    let right = ui.Rect.new(area.x + area.w - 1.0, area.y, 1.0, area.h)
+    let bottom = ui.Rect.new(area.x, area.y + area.h - 1.0, area.w, 1.0)
+    let _ = v.paint_rect(ui.PaintRect { at: right, fill: theme.border })
+    let _ = v.paint_rect(ui.PaintRect { at: bottom, fill: theme.border })
+}
+
+priv fn paint_value<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, advance: f64, color: ui.Color) {
+    let room = std.f64.max(area.w.to_f64() - 2.0 * CELL_PAD, 0.0)
+    if advance <= 0.0 { return }
+    let shown = cell_text(value, std.f64.floor(room / advance).to_u64())
+    let line_h = FONT_PT * 1.4
+    let at = ui.Rect.new(area.x + CELL_PAD.to_f32(), area.y + (area.h - line_h) / 2.0, room.to_f32(), line_h)
+    let _ = v.paint_text(shown, ui.PaintText { at, color, font: font() })
+}
