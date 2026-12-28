@@ -591,3 +591,13 @@ test "a press beside the text of the editor does nothing" {
     assert datagrid.body_action(grid, datagrid.body_size(SIZE), .Some(EDIT), press) == .None
     assert datagrid.body_action(grid, datagrid.body_size(SIZE), .None, press) is .Some(_)
 }
+
+test "ten million rows allocate no more than fifty" {
+    let few = datagrid.Grid.new(datagrid.Layout.new([60.0, 50.0, 200.0], 50, 20.0))
+    let many = datagrid.Grid.new(datagrid.Layout.new([60.0, 50.0, 200.0], 10000000, 20.0))
+    let before = std.perf.heap_allocs()
+    let _ = open(few)
+    let small = std.perf.heap_allocs() - before
+    let _ = open(many)
+    assert std.perf.heap_allocs() - before - small <= small
+}
