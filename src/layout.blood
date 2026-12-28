@@ -70,6 +70,12 @@ pub fn Layout.cell_at(l: Layout, p: Point) -> Option<Cell> {
     .Some(Cell { row: std.f64.floor(p.y / l.row_h).to_u64(), col })
 }
 
+/// The cell under a point, or the closest one. `None` only in an empty grid.
+pub fn Layout.nearest(l: Layout, p: Point) -> Option<Cell> {
+    let size = l.size()
+    l.cell_at(Point { x: std.f64.clamp(p.x, 0.0, std.f64.max(size.w - 0.5, 0.0)), y: std.f64.clamp(p.y, 0.0, std.f64.max(size.h - 0.5, 0.0)) })
+}
+
 /// The column whose right edge is within `reach` of `x`.
 pub fn Layout.edge_near(l: Layout, x: f64, reach: f64) -> Option<u64> {
     let col = std.slice.partition_point(l.edges[1..l.edges.len()]) { right => right < x - reach }

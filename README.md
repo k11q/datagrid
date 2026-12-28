@@ -15,7 +15,7 @@ Add this to `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "datagrid", source: .Git { url: "https://github.com/k11q/datagrid.git", tag: "v0.3.0" }, allow_ffi: true }
+    Dep { name: "datagrid", source: .Git { url: "https://github.com/k11q/datagrid.git", tag: "v0.4.0" }, allow_ffi: true }
     Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
 ]
 ```
@@ -42,6 +42,9 @@ grid.apply(action, datagrid.body_size(size))
 The third function can return a background colour for a cell. `Action.Open(cell)` arrives when the
 user double-clicks a cell or presses Return, so that your app can show or edit it. `Action.Head` arrives
 when the user clicks on the name of a column, so that your app can sort.
+
+The user selects several cells by dragging, with Shift, or with Command-A. `Grid.selection` gives the rows
+and columns, and `Action.Copy` arrives for Command-C.
 
 ## Code
 

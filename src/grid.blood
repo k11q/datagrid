@@ -8,6 +8,8 @@ pub struct Grid {
     pub layout: Layout
     pub scroll: Point = Point { x: 0.0, y: 0.0 }
     pub cursor: Cell = Cell { row: 0, col: 0 }
+    /// The other end of the selection.
+    pub anchor: Cell = Cell { row: 0, col: 0 }
     pub drag: Option<Drag> = .None
 }
 
@@ -20,6 +22,8 @@ pub enum Drag {
     Edge(u64)
     /// A scroll thumb, held `grip` points from its start.
     Thumb { axis: Axis, grip: f64 }
+    /// The end of the selection.
+    Cells
 }
 
 /// Positions are relative to the top left of the rows.
@@ -30,6 +34,13 @@ pub enum Action {
     /// Return or a double-click on a cell. The grid only selects it; the app can show or edit it.
     Open(Cell)
     Move(Step)
+    /// Selects everything from the anchor to this cell.
+    Extend(Cell)
+    /// The same with the keyboard.
+    ExtendBy(Step)
+    SelectAll
+    /// Command-C. The grid does nothing; the app can copy what is in `Grid.selection`.
+    Copy
     /// A click on the name of a column. `add` means that Option was held. The grid does nothing; the
     /// app can sort.
     Head { col: u64, add: bool }
@@ -50,10 +61,26 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
         .Scroll { dx, dy } => {
             g.scroll = g.layout.clamp_scroll(Point { x: g.scroll.x + dx, y: g.scroll.y + dy }, view)
         }
-        .Select(cell) | .Open(cell) => g.move_to(cell, view)
+        .Select(cell) => {
+            g.move_to(cell, view)
+            g.anchor = g.cursor
+            g.drag = .Some(.Cells)
+        }
+        .Open(cell) => {
+            g.move_to(cell, view)
+            g.anchor = g.cursor
+            g.drag = .None
+        }
         .Move(step) => {
-            let page = std.num.max(std.f64.floor(view.h / g.layout.row_h()).to_u64(), 1)
-            g.move_to(g.layout.step(g.cursor, step, page), view)
+            g.move_by(step, view)
+            g.anchor = g.cursor
+        }
+        .Extend(cell) => { g.move_to(cell, view); g.drag = .Some(.Cells) }
+        .ExtendBy(step) => g.move_by(step, view)
+        .SelectAll => {
+            // Without scrolling away from what the user sees.
+            g.anchor = Cell { row: 0, col: 0 }
+            g.cursor = Cell { row: g.layout.rows().saturating_sub(1), col: g.layout.cols().saturating_sub(1) }
         }
         .GrabEdge(col) => g.drag = .Some(.Edge(col))
         .GrabThumb { axis, at } => if g.thumb(axis, view) is .Some(thumb) {
@@ -69,10 +96,11 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
             }
             .Some(.Thumb { axis: .X, grip }) => g.drag_thumb(.X, at.x - grip, view)
             .Some(.Thumb { axis: .Y, grip }) => g.drag_thumb(.Y, at.y - grip, view)
+            .Some(.Cells) => if g.layout.nearest(Point { x: at.x + g.scroll.x, y: at.y + g.scroll.y }) is .Some(cell) { g.move_to(cell, view) }
             .None => ()
         }
         .Drop => g.drag = .None
-        .Head { .. } => {}
+        .Head { .. } | .Copy => {}
     }
 }
 
@@ -85,6 +113,20 @@ priv fn Grid.drag_thumb(mut g: Grid, axis: Axis, start: f64, view: Size) {
         .Y => Point { y: start * (size.h - view.h) / (view.h - thumb.len), ..g.scroll }
     }
     g.scroll = g.layout.clamp_scroll(wanted, view)
+}
+
+/// The selected rows and columns. Empty in an empty grid.
+pub fn Grid.selection(g: Grid) -> (Span, Span) {
+    (between(g.anchor.row, g.cursor.row, g.layout.rows()), between(g.anchor.col, g.cursor.col, g.layout.cols()))
+}
+
+priv fn between(a: u64, b: u64, count: u64) -> Span {
+    Span { first: std.num.min(std.num.min(a, b), count), end: std.num.min(std.num.max(a, b) + 1, count) }
+}
+
+priv fn Grid.move_by(mut g: Grid, step: Step, view: Size) {
+    let page = std.num.max(std.f64.floor(view.h / g.layout.row_h()).to_u64(), 1)
+    g.move_to(g.layout.step(g.cursor, step, page), view)
 }
 
 priv fn Grid.move_to(mut g: Grid, cell: Cell, view: Size) {

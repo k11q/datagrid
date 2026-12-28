@@ -33,6 +33,7 @@ pub fn view<Msg>(
     let cols = g.layout.visible_cols(g.scroll.x, body.w)
     let advance = v.measure_text("0", font()).to_f64()
     let head_style = v.style(ui.Style { bg: .Some(theme.surface), clip_children: true })
+    let (sel_rows, sel_cols) = g.selection()
     let body_style = v.style(ui.Style { bg: .Some(theme.bg), clip_children: true })
 
     v.col(key, ui.Box { w: .Fixed(size.w.to_f32()), h: .Fixed(size.h.to_f32()) }) { mut v =>
@@ -51,6 +52,9 @@ pub fn view<Msg>(
                     let cell = Cell { row, col }
                     let area = g.cell_rect(col, g.layout.row_y(row) - g.scroll.y, g.layout.row_h())
                     if fill(cell) is .Some(color) { let _ = v.paint_rect(ui.PaintRect { at: area, fill: color }) }
+                    if cell != g.cursor && row >= sel_rows.first && row < sel_rows.end && col >= sel_cols.first && col < sel_cols.end {
+                        let _ = v.paint_rect(ui.PaintRect { at: area, fill: theme.accent.with_alpha(0.18) })
+                    }
                     if cell == g.cursor {
                         let _ = v.paint_rect(ui.PaintRect { at: area, fill: theme.accent.with_alpha(0.35) })
                     }
@@ -90,11 +94,14 @@ fn head_action(g: Grid, e: ui.InputEvent) -> Option<Action> {
 priv fn body_action(g: Grid, body: Size, e: ui.InputEvent) -> Option<Action> {
     match e.kind {
         .Down { button: .Left, clicks } => match press_action(g, body, Point { x: e.x.to_f64(), y: e.y.to_f64() }) {
+            .Some(.Select(cell)) if e.mods.shift => .Some(.Extend(cell))
             .Some(.Select(cell)) if clicks == 2 => .Some(.Open(cell))
             other => other
         }
         .Key { key: .Enter, .. } if e.mods == ui.Mods {} && g.cursor.row < g.layout.rows() && g.cursor.col < g.layout.cols() => .Some(.Open(g.cursor))
-        .Key { key, .. } => if step_for(key, e.mods) is .Some(step) { .Some(.Move(step)) } else { .None }
+        .Key { key: .Char { ch: 'c' }, .. } if e.mods == ui.Mods { cmd: true } => .Some(.Copy)
+        .Key { key: .Char { ch: 'a' }, .. } if e.mods == ui.Mods { cmd: true } => .Some(.SelectAll)
+        .Key { key, .. } => if step_for(key, e.mods) is .Some(step) { .Some(if e.mods.shift { .ExtendBy(step) } else { .Move(step) }) } else { .None }
         _ => shared_action(g, e)
     }
 }

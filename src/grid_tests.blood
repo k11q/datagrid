@@ -157,3 +157,41 @@ test "a view too short for a scroll thumb to move has none" {
     let tiny = datagrid.Size { w: 120.0, h: datagrid.MIN_THUMB }
     assert sample().thumb(.Y, tiny) == .None
 }
+
+priv fn span(first: u64, end: u64) -> datagrid.Span { datagrid.Span { first, end } }
+
+test "a selection grows from where it began, in any direction" {
+    let grid = sample()
+    assert grid.selection() == (span(0, 1), span(0, 1))
+    grid.apply(.Select(at(5, 1)), VIEW)
+    grid.apply(.Extend(at(2, 2)), VIEW)
+    assert grid.selection() == (span(2, 6), span(1, 3)) && grid.cursor == at(2, 2)
+    grid.apply(.ExtendBy(.Left), VIEW)
+    grid.apply(.ExtendBy(.Left), VIEW)
+    assert grid.selection() == (span(2, 6), span(0, 2))
+    grid.apply(.Move(.Down), VIEW)
+    assert grid.selection() == (span(3, 4), span(0, 1))
+    let scroll = grid.scroll
+    grid.apply(.SelectAll, VIEW)
+    assert grid.selection() == (span(0, 1000), span(0, 3)) && grid.scroll == scroll
+}
+
+test "dragging selects, also past the edge" {
+    let grid = sample()
+    grid.apply(.Select(at(1, 0)), VIEW)
+    grid.apply(.Drag(point(110.0, 70.0)), VIEW)
+    assert grid.selection() == (span(1, 4), span(0, 2))
+    grid.apply(.Drag(point(-50.0, -50.0)), VIEW)
+    assert grid.selection() == (span(0, 2), span(0, 1))
+    grid.apply(.Drop, VIEW)
+    grid.apply(.Drag(point(110.0, 70.0)), VIEW)
+    assert grid.selection() == (span(0, 2), span(0, 1))
+}
+
+test "an empty grid has an empty selection" {
+    let grid = datagrid.Grid.new(datagrid.Layout.new([], 0, 20.0))
+    grid.apply(.SelectAll, VIEW)
+    grid.apply(.Drag(point(5.0, 5.0)), VIEW)
+    let (rows, cols) = grid.selection()
+    assert rows.is_empty() && cols.is_empty()
+}

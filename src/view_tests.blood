@@ -288,12 +288,12 @@ test "Return and double-click open a cell" {
         scene.input_with(mut state, input, draw_log, on_log)
         let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw_log)
     }
-    assert state.seen == [.Select(at(1, 1)), .Open(at(1, 1))]
+    assert state.seen == [.Select(at(1, 1)), .Drop, .Open(at(1, 1))]
     state.seen = []
     for input in [ui.Input.Down { x: 10.0, y: 60.0 }, .Up { x: 10.0, y: 60.0 }, .Down { x: 10.0, y: 60.0 }, .Up { x: 10.0, y: 60.0 }] {
         scene.input_with(mut state, input, draw_log, on_log)
     }
-    assert state.seen == [.Select(at(1, 0)), .Open(at(1, 0))]
+    assert state.seen == [.Select(at(1, 0)), .Drop, .Open(at(1, 0))]
 }
 
 test "opening selects the cell, and ignores cells that do not exist" {
@@ -302,4 +302,20 @@ test "opening selects the cell, and ignores cells that do not exist" {
     assert grid.cursor == at(2, 1)
     grid.apply(.Open(at(1000, 0)), datagrid.body_size(SIZE))
     assert grid.cursor == at(2, 1)
+}
+
+test "the mouse and the keyboard select several cells" {
+    let grid = sample()
+    let scene = open(grid)
+    send(mut scene, mut grid, .Down { x: 10.0, y: 40.0 })
+    send(mut scene, mut grid, .Move { x: 110.0, y: 80.0 })
+    send(mut scene, mut grid, .Up { x: 110.0, y: 80.0 })
+    let dragged = grid.selection()
+    assert dragged.0.end - dragged.0.first == 3 && dragged.1.end - dragged.1.first == 2
+    send(mut scene, mut grid, .Move { x: 10.0, y: 40.0 })
+    assert grid.selection() == dragged
+    send(mut scene, mut grid, .Key { key: .Down, mods: ui.Mods { shift: true } })
+    assert grid.selection().0.end == dragged.0.end + 1
+    send(mut scene, mut grid, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    assert grid.selection().0.end == 1000
 }
