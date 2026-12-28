@@ -14,9 +14,14 @@ priv fn sample() -> datagrid.Grid {
 priv fn draw(g: datagrid.Grid, mut v: ui.View<datagrid.Action>) {
     datagrid.view(mut v, "grid", g, SIZE, ui.Theme.dark(),
         { col => "col${col}" },
-        { cell => "r${cell.row}c${cell.col}" },
-        { cell => if cell == at(1, 1) { .Some(RED) } else { .None } },
+        { cell => look(cell) },
         { action => action })
+}
+
+/// The cell in the middle has a look of its own.
+priv fn look(cell: datagrid.Cell) -> datagrid.CellLook {
+    let text = "r${cell.row}c${cell.col}"
+    if cell == at(1, 1) { datagrid.CellLook { text, fill: .Some(RED), color: .Some(RED), right: true } } else { datagrid.CellLook { text } }
 }
 
 priv fn on(mut g: datagrid.Grid, move action: datagrid.Action, move cmds: ui.Cmds<datagrid.Action>) -> ui.Cmds<datagrid.Action> {
@@ -85,20 +90,38 @@ test "the wheel scrolls the rows under a fixed header" {
 test "cells are painted at their column and row, moved by the scroll position" {
     let grid = sample()
     let scene = open(grid)
-    assert text_origin(scene, "r1c1") == .Some((108.0, 21.6))
+    assert text_origin(scene, "r1c1") == .Some((108.0, 20.9))
     send(mut scene, mut grid, .Wheel { x: 50.0, y: 60.0, dy: 10.0, dx: 30.0 })
     assert grid.scroll == datagrid.Point { x: 30.0, y: 10.0 }
-    assert text_origin(scene, "r1c1") == .Some((78.0, 11.6))
-    assert text_origin(scene, "col1") == .Some((78.0, 5.6))
+    assert text_origin(scene, "r1c1") == .Some((78.0, 10.9))
+    assert text_origin(scene, "col1") == .Some((78.0, 4.9))
 }
 
-test "only the cursor cell is highlighted" {
+test "the cursor has a ring, and other selected cells only a tint" {
     let grid = sample()
-    grid.apply(.Select(at(2, 1)), datagrid.body_size(SIZE))
-    let fill = ui.Theme.dark().accent.with_alpha(0.35)
-    let marks = [p.mark.at for p in open(grid).slab.v.decl.paints if p.mark.fill == fill]
-    assert marks.len() == 1
-    assert marks[0] == ui.Rect.new(100.0, 40.0, 50.0, 20.0)
+    grid.apply(.Select(at(2, 0)), datagrid.body_size(SIZE))
+    grid.apply(.Extend(at(2, 1)), datagrid.body_size(SIZE))
+    let accent = ui.Theme.dark().accent
+    let paints = open(grid).slab.v.decl.paints.clone()
+    let rings = [p.mark.at for p in paints if p.mark.border_color == accent]
+    assert rings == [ui.Rect.new(100.0, 40.0, 50.0, 20.0)]
+    let tints = [p.mark.at for p in paints if p.mark.fill == accent.with_alpha(datagrid.TINT)]
+    assert tints == [ui.Rect.new(0.0, 40.0, 100.0, 20.0), ui.Rect.new(100.0, 40.0, 50.0, 20.0)]
+}
+
+test "a cell chooses its colour and side" {
+    let scene = open(sample())
+    let texts = painted(scene)
+    let marks = scene.slab.v.decl.paint_texts.clone()
+    let own = [texts[i].clone() for i in 0..texts.len() if marks[i].rgb == [255u8, 0u8, 0u8] && marks[i].align == 2u8]
+    let usual = [i for i in 0..texts.len() if marks[i].rgb != [255u8, 0u8, 0u8] && marks[i].align == 0u8]
+    assert own == ["r1c1"] && usual.len() == texts.len() - 1
+}
+
+test "lines are painted once for each row and column" {
+    let lines = [p.mark.at for p in open(sample()).slab.v.decl.paints if p.mark.at.w == 1.0 || p.mark.at.h == 1.0]
+    // One below the header and one beside each of the three names, then five rows and three columns.
+    assert lines.len() == 1 + 3 + 5 + 3
 }
 
 test "scroll thumbs are painted along the right and bottom edges" {

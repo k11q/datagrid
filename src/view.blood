@@ -3,7 +3,10 @@ namespace datagrid
 
 pub const HEADER_H: f64 = 28.0
 
-const FONT_PT: f32 = 12.0
+const FONT_PT: f32 = 13.0
+/// How strongly the accent colours selected cells.
+const TINT: f32 = 0.08
+const RING_W: f32 = 1.5
 const CELL_PAD: f64 = 8.0
 const THUMB_W: f64 = 6.0
 const THUMB_MARGIN: f64 = 2.0
@@ -15,8 +18,16 @@ const GRAB_REACH: f64 = 4.0
 /// The part of a `size` grid that shows rows.
 pub fn body_size(size: Size) -> Size { Size { h: std.f64.max(size.h - HEADER_H, 0.0), ..size } }
 
-/// Draws `g` at a fixed `size`. `title`, `text` and `fill` are called only for what is visible.
-/// `fill` is a cell's background, or `None` for the usual one.
+/// What a cell shows. `None` is the usual colour.
+pub struct CellLook {
+    pub text: str
+    pub color: Option<ui.Color> = .None
+    pub fill: Option<ui.Color> = .None
+    /// The text ends at the right edge, as numbers do.
+    pub right: bool = false
+}
+
+/// Draws `g` at a fixed `size`. `title` and `look` are called only for what is visible.
 pub fn view<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -24,8 +35,7 @@ pub fn view<Msg>(
     size: Size,
     theme: ui.Theme,
     title: |u64| -> str,
-    text: |Cell| -> str,
-    fill: |Cell| -> Option<ui.Color>,
+    look: |Cell| -> CellLook,
     send: |Action| -> Msg,
 ) {
     let body = body_size(size)
@@ -38,11 +48,9 @@ pub fn view<Msg>(
 
     v.col(key, ui.Box { w: .Fixed(size.w.to_f32()), h: .Fixed(size.h.to_f32()) }) { mut v =>
         v.stack("head", ui.Box { h: .Fixed(HEADER_H.to_f32()), style: head_style }) { mut v =>
-            for col in cols.first..cols.end {
-                let area = g.cell_rect(col, 0.0, HEADER_H)
-                paint_edge(mut v, area, theme)
-                paint_value(mut v, title(col), area, advance, theme.muted)
-            }
+            for col in cols.first..cols.end { paint_title(mut v, title(col), g.cell_rect(col, 0.0, HEADER_H), theme) }
+            paint_lines(mut v, g, cols, Span { first: 0, end: 0 }, size.w, HEADER_H, theme)
+            paint_line(mut v, ui.Rect.new(0.0, HEADER_H.to_f32() - 1.0, size.w.to_f32(), 1.0), theme.border)
         }
         v.on_input { move e => reply(head_action(g, e)) { action => send(action) } }
 
@@ -51,16 +59,18 @@ pub fn view<Msg>(
                 for col in cols.first..cols.end {
                     let cell = Cell { row, col }
                     let area = g.cell_rect(col, g.layout.row_y(row) - g.scroll.y, g.layout.row_h())
-                    if fill(cell) is .Some(color) { let _ = v.paint_rect(ui.PaintRect { at: area, fill: color }) }
-                    if cell != g.cursor && row >= sel_rows.first && row < sel_rows.end && col >= sel_cols.first && col < sel_cols.end {
-                        let _ = v.paint_rect(ui.PaintRect { at: area, fill: theme.accent.with_alpha(0.18) })
+                    let CellLook { text, color, fill, right } = look(cell)
+                    if fill is .Some(fill) { let _ = v.paint_rect(ui.PaintRect { at: area, fill }) }
+                    if sel_rows.contains(row) && sel_cols.contains(col) {
+                        let _ = v.paint_rect(ui.PaintRect { at: area, fill: theme.accent.with_alpha(TINT) })
                     }
-                    if cell == g.cursor {
-                        let _ = v.paint_rect(ui.PaintRect { at: area, fill: theme.accent.with_alpha(0.35) })
-                    }
-                    paint_edge(mut v, area, theme)
-                    paint_value(mut v, text(cell), area, advance, theme.text)
+                    paint_value(mut v, text, area, advance, color ?? theme.text, right)
                 }
+            }
+            paint_lines(mut v, g, cols, rows, body.w, body.h, theme)
+            if rows.contains(g.cursor.row) && cols.contains(g.cursor.col) {
+                let at = g.cell_rect(g.cursor.col, g.layout.row_y(g.cursor.row) - g.scroll.y, g.layout.row_h())
+                let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), border_w: RING_W, border_color: theme.accent })
             }
             let inset = THUMB_W + THUMB_MARGIN
             if g.thumb(.Y, body) is .Some(thumb) {
@@ -71,7 +81,7 @@ pub fn view<Msg>(
             }
         }
         if g.cursor.row < g.layout.rows() && g.cursor.col < g.layout.cols() {
-            v.describe(0, "${title(g.cursor.col)}, row ${g.cursor.row + 1}: ${text(g.cursor)}")
+            v.describe(0, "${title(g.cursor.col)}, row ${g.cursor.row + 1}: ${look(g.cursor).text}")
         }
         v.on_input { move e => reply(body_action(g, body, e)) { action => send(action) } }
     }
@@ -160,24 +170,39 @@ priv fn Grid.cell_rect(g: Grid, col: u64, y: f64, h: f64) -> ui.Rect {
 }
 
 priv fn font() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MONO) }
+priv fn title_font() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MEDIUM) }
 
-priv fn paint_edge<Msg>(mut v: ui.View<Msg>, area: ui.Rect, theme: ui.Theme) {
-    let right = ui.Rect.new(area.x + area.w - 1.0, area.y, 1.0, area.h)
-    let bottom = ui.Rect.new(area.x, area.y + area.h - 1.0, area.w, 1.0)
-    let _ = v.paint_rect(ui.PaintRect { at: right, fill: theme.border })
-    let _ = v.paint_rect(ui.PaintRect { at: bottom, fill: theme.border })
+/// A line below each row, and a fainter one at the right of each column, as far as there are cells.
+priv fn paint_lines<Msg>(mut v: ui.View<Msg>, g: Grid, cols: Span, rows: Span, w: f64, h: f64, theme: ui.Theme) {
+    let end = g.layout.size()
+    let (right, bottom) = (std.f64.min(end.w - g.scroll.x, w).to_f32(), std.f64.min(end.h - g.scroll.y, h).to_f32())
+    for row in rows.first..rows.end {
+        paint_line(mut v, ui.Rect.new(0.0, (g.layout.row_y(row + 1) - g.scroll.y).to_f32() - 1.0, right, 1.0), theme.border)
+    }
+    for col in cols.first..cols.end {
+        paint_line(mut v, ui.Rect.new((g.layout.col_x(col + 1) - g.scroll.x).to_f32() - 1.0, 0.0, 1.0, bottom), theme.border.with_alpha(theme.border.a * 0.5))
+    }
 }
+
+priv fn paint_line<Msg>(mut v: ui.View<Msg>, at: ui.Rect, fill: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at, fill }) }
 
 priv fn paint_thumb<Msg>(mut v: ui.View<Msg>, from: Point, size: Size, theme: ui.Theme) {
     let at = ui.Rect.new(from.x.to_f32(), from.y.to_f32(), size.w.to_f32(), size.h.to_f32())
     let _ = v.paint_rect(ui.PaintRect { at, fill: theme.muted.with_alpha(0.5), radius: (THUMB_W / 2.0).to_f32() })
 }
 
-priv fn paint_value<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, advance: f64, color: ui.Color) {
+/// A name does not have equal characters, so it is measured.
+priv fn paint_title<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, theme: ui.Theme) {
+    let width = v.measure_text(value, title_font()).to_f64()
+    let count = std.text.str_width(value).to_f64()
+    paint_value(mut v, value, area, if count > 0.0 { width / count } else { 0.0 }, theme.muted, false, title_font())
+}
+
+priv fn paint_value<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, advance: f64, color: ui.Color, right: bool, font: ui.Font = font()) {
     let room = std.f64.max(area.w.to_f64() - 2.0 * CELL_PAD, 0.0)
     if advance <= 0.0 { return }
     let shown = cell_text(value, std.f64.floor(room / advance).to_u64())
     let line_h = FONT_PT * 1.4
     let at = ui.Rect.new(area.x + CELL_PAD.to_f32(), area.y + (area.h - line_h) / 2.0, room.to_f32(), line_h)
-    let _ = v.paint_text(shown, ui.PaintText { at, color, font: font() })
+    let _ = v.paint_text(shown, ui.PaintText { at, color, font: ui.Font { align: if right { .Right } else { .Left }, ..font } })
 }

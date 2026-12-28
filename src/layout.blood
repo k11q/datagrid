@@ -13,6 +13,7 @@ pub const MIN_COL_W: f64 = 24.0
 @derive(Copy, Eq, Show) pub struct Span { pub first: u64, pub end: u64 }
 
 pub fn Span.is_empty(s: Span) -> bool { s.first >= s.end }
+pub fn Span.contains(s: Span, i: u64) -> bool { i >= s.first && i < s.end }
 
 /// One keyboard movement of the cell cursor.
 @derive(Copy, Eq, Show)
