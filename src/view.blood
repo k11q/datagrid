@@ -5,7 +5,7 @@ pub const HEADER_H: f64 = 28.0
 
 const FONT_PT: f32 = 13.0
 /// How strongly the accent colours selected cells.
-const TINT: f32 = 0.08
+const TINT: f32 = 0.06
 /// How much of the text's colour is under the row that the pointer is on.
 const HOVER: f32 = 0.035
 const RING_W: f32 = 1.5

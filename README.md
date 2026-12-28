@@ -3,9 +3,9 @@
 A data grid for [Blood](https://blood-lang.org)'s `ui` package. It draws only the visible cells, so
 ten million rows cost the same as ten.
 
-It has a fixed header, resizable columns, draggable scrollbars, a cell cursor with macOS keyboard
-shortcuts, and describes the current cell to screen readers. Rows share one height, and only one
-cell can be selected.
+It has a fixed header, row numbers, frozen and resizable columns, draggable scrollbars, a selection of cells
+or whole rows with macOS keyboard shortcuts, a place for an editor in a cell, and describes the current cell
+to screen readers. Rows share one height.
 
 Early development: the API will change. Tested on macOS with Blood 0.0.25.
 
@@ -26,25 +26,68 @@ allows when your own project approves it.
 ## Use
 
 ```blood
-let grid = datagrid.Grid.new(datagrid.Layout.new([80.0, 200.0], 1000000, 24.0))
+let grid = datagrid.Grid.new(datagrid.Layout.new([80.0, 200.0], 1000000, 28.0))
+grid.numbers = .Some(1) // The number of the first row. Leave it out for no row numbers.
+grid.frozen = 1         // How many columns at the left do not scroll.
 
 // In `draw`:
 datagrid.view(mut v, "rows", grid, size, ui.Theme.dark(),
     { col => "column ${col}" },
-    { cell => "row ${cell.row}" },
-    { cell => .None },
-    { action => Msg.Grid(action) })
+    { cell => datagrid.CellLook { text: "row ${cell.row}", right: cell.col == 0 } },
+    .None, { mut _, _, _ => },
+    { move action => Msg.Grid(action) })
 
 // In `on`, when a `Msg.Grid(action)` arrives:
 grid.apply(action, datagrid.body_size(size))
 ```
 
-The third function can return a background colour for a cell. `Action.Open(cell)` arrives when the
-user double-clicks a cell or presses Return, so that your app can show or edit it. `Action.Head` arrives
-when the user clicks on the name of a column, so that your app can sort.
+`CellLook` has the text of a cell, and if you want its colour, its background, and whether it stands at the right.
+Columns are frozen only while there is room for others beside them.
 
-The user selects several cells by dragging, with Shift, or with Command-A. `Grid.selection` gives the rows
-and columns, and `Action.Copy` arrives for Command-C.
+Always give an action to `Grid.apply` first. These also ask your app for something:
+
+| Action | When | What the app can do |
+|---|---|---|
+| `Open(cell)` | Double-click, Return | Show or edit the cell |
+| `Type(text)` | Typing, also Space | Edit the cell at `Grid.cursor`, starting with this text |
+| `Delete` | Backspace, Delete | Empty the cells or delete the rows |
+| `Copy` | Command-C | Copy the selection |
+| `Head { col, add }` | Click on a name, with Option if `add` | Sort |
+| `Menu { on, x, y }` | Right click, Control-click | Open a menu at this place in the window |
+| `Fit(col)` | Double-click on a column's edge | `grid.resize_col(col, datagrid.fit_width(texts), view)` |
+
+## Selection
+
+`Grid.selection` gives the selected rows and columns. If `Grid.whole_rows` is true, the user selected rows by
+their numbers, and the columns are all columns. The user selects with the mouse, Shift, or Command-A. To select
+from your app, use `Select(cell)` and then `Extend(cell)`.
+
+Tab and Shift-Tab go to the next and previous cell, also into the next row. Home and End go to the first and last
+row, Command-Left and Command-Right to the ends of a row. While the mouse is dragged past an edge, the rows
+scroll with each movement, but not while it is held still.
+
+## An editor in a cell
+
+The grid knows nothing about editing. Your app says which cell is edited, and draws the editor:
+
+```blood
+    .Some(datagrid.Edit { cell, min_w: 240.0 }),
+    { mut v, w, h => my_editor(mut v, "text", w, h) },
+```
+
+The grid puts it over the cell, with a border, and moves it with the rows. If the cell is narrower than `min_w`, the
+editor is wider than the cell. It is drawn even when its cell is scrolled out of sight, because it would lose the
+keyboard otherwise.
+
+Who has the keyboard is up to your app:
+
+- **Begin** on `Open` or `Type`: set the cell, and call `cmds.focus(datagrid.editor_id(grid_id).child("text"))`, where
+  `grid_id` is the id of the grid in your window. The grid gets no keys while the editor has them.
+- **Return** keeps the text. **Tab** keeps it and goes on: `grid.apply(.Move(.Next), view)`, or `.Prev` with Shift, then
+  edit `grid.cursor`. **Escape** drops the text. Bind them right after your editor with `v.on_key`, which comes
+  before the editor's own keys.
+- **End**: stop giving an `Edit`, and call `cmds.focus(datagrid.body_id(grid_id))`, so that the arrow keys work again.
+- A click on another cell arrives as `Press`. Keep or drop the text then.
 
 ## Code
 
@@ -52,6 +95,6 @@ and columns, and `Action.Copy` arrives for Command-C.
 |---|---|
 | `src/layout.blood` | Row and column positions, what is visible, hit testing |
 | `src/grid.blood` | Grid state and the actions that change it |
-| `src/view.blood` | Painting and input |
+| `src/view.blood` | Painting, input, and the place of the editor |
 
 Tests sit beside each file. Run them with `blood test`.
