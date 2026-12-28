@@ -15,7 +15,7 @@ Add this to `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "datagrid", source: .Git { url: "https://github.com/k11q/datagrid.git", tag: "v0.5.0" }, allow_ffi: true }
+    Dep { name: "datagrid", source: .Git { url: "https://github.com/k11q/datagrid.git", tag: "v0.5.1" }, allow_ffi: true }
     Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
 ]
 ```

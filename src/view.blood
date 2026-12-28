@@ -298,6 +298,8 @@ priv fn shared_action(g: Grid, e: ui.InputEvent) -> Option<Action> {
 
 /// The cursor movement for a key, using macOS conventions for Command.
 pub fn step_for(key: ui.KeyIn, mods: ui.Mods) -> Option<Step> {
+    // Control belongs to the app.
+    if mods.ctrl { return .None }
     if mods.cmd {
         return match key {
             .Up => .Some(.First)

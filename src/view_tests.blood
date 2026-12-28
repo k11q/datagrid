@@ -601,3 +601,7 @@ test "ten million rows allocate no more than fifty" {
     let _ = open(many)
     assert std.perf.heap_allocs() - before - small <= small
 }
+
+test "keys with Control are left to the app" {
+    assert datagrid.step_for(.Up, ui.Mods { cmd: true, ctrl: true }) is .None && datagrid.step_for(.Tab, ui.Mods { ctrl: true }) is .None
+}
