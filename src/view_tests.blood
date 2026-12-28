@@ -2,6 +2,8 @@ namespace datagrid.view_tests
 
 const SIZE: datagrid.Size = datagrid.Size { w: 200.0, h: 128.0 }
 
+const RED: ui.Color = ui.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }
+
 priv fn at(row: u64, col: u64) -> datagrid.Cell { datagrid.Cell { row, col } }
 
 /// Columns at 0..100, 100..150 and 150..350; 1000 rows of 20, five of them visible.
@@ -13,6 +15,7 @@ priv fn draw(g: datagrid.Grid, mut v: ui.View<datagrid.Action>) {
     datagrid.view(mut v, "grid", g, SIZE, ui.Theme.dark(),
         { col => "col${col}" },
         { cell => "r${cell.row}c${cell.col}" },
+        { cell => if cell == at(1, 1) { .Some(RED) } else { .None } },
         { action => action })
 }
 
@@ -240,4 +243,48 @@ test "an empty grid draws nothing and survives input" {
     send(mut scene, mut grid, .Key { key: .Down })
     assert painted(scene).is_empty()
     assert grid.cursor == at(0, 0)
+}
+
+test "a cell's own colour is painted behind it, also under the cursor" {
+    let grid = sample()
+    for cursor in [at(0, 0), at(1, 1)] {
+        grid.cursor = cursor
+        let marks = [p.mark.at for p in open(grid).slab.v.decl.paints if p.mark.fill == RED]
+        assert marks == [ui.Rect.new(100.0, 20.0, 50.0, 20.0)]
+    }
+}
+
+/// A grid that also keeps the actions it was sent.
+priv struct Log { grid: datagrid.Grid, seen: Vec<datagrid.Action> = [] }
+
+priv fn draw_log(state: Log, mut v: ui.View<datagrid.Action>) { draw(state.grid, mut v) }
+
+priv fn on_log(mut state: Log, move action: datagrid.Action, move cmds: ui.Cmds<datagrid.Action>) -> ui.Cmds<datagrid.Action> {
+    state.seen.push(action)
+    on(mut state.grid, action, move cmds)
+}
+
+test "Return and double-click open a cell" {
+    let state = Log { grid: sample() }
+    let scene = ui.Scene.open<datagrid.Action>(16, 200.0, 128.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw_log)
+    for input in [ui.Input.Down { x: 110.0, y: 60.0 }, .Up { x: 110.0, y: 60.0 }, .Key { key: .Enter }] {
+        scene.input_with(mut state, input, draw_log, on_log)
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw_log)
+    }
+    assert state.seen == [.Select(at(1, 1)), .Open(at(1, 1))]
+    state.seen = []
+    for input in [ui.Input.Down { x: 10.0, y: 60.0 }, .Up { x: 10.0, y: 60.0 }, .Down { x: 10.0, y: 60.0 }, .Up { x: 10.0, y: 60.0 }] {
+        scene.input_with(mut state, input, draw_log, on_log)
+    }
+    assert state.seen == [.Select(at(1, 0)), .Open(at(1, 0))]
+}
+
+test "opening selects the cell, and ignores cells that do not exist" {
+    let grid = sample()
+    grid.apply(.Open(at(2, 1)), datagrid.body_size(SIZE))
+    assert grid.cursor == at(2, 1)
+    grid.apply(.Open(at(1000, 0)), datagrid.body_size(SIZE))
+    assert grid.cursor == at(2, 1)
 }

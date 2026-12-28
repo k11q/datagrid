@@ -15,7 +15,8 @@ const GRAB_REACH: f64 = 4.0
 /// The part of a `size` grid that shows rows.
 pub fn body_size(size: Size) -> Size { Size { h: std.f64.max(size.h - HEADER_H, 0.0), ..size } }
 
-/// Draws `g` at a fixed `size`. `title` and `text` are called only for what is visible.
+/// Draws `g` at a fixed `size`. `title`, `text` and `fill` are called only for what is visible.
+/// `fill` is a cell's background, or `None` for the usual one.
 pub fn view<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -24,6 +25,7 @@ pub fn view<Msg>(
     theme: ui.Theme,
     title: |u64| -> str,
     text: |Cell| -> str,
+    fill: |Cell| -> Option<ui.Color>,
     send: |Action| -> Msg,
 ) {
     let body = body_size(size)
@@ -48,6 +50,7 @@ pub fn view<Msg>(
                 for col in cols.first..cols.end {
                     let cell = Cell { row, col }
                     let area = g.cell_rect(col, g.layout.row_y(row) - g.scroll.y, g.layout.row_h())
+                    if fill(cell) is .Some(color) { let _ = v.paint_rect(ui.PaintRect { at: area, fill: color }) }
                     if cell == g.cursor {
                         let _ = v.paint_rect(ui.PaintRect { at: area, fill: theme.accent.with_alpha(0.35) })
                     }
@@ -85,7 +88,11 @@ priv fn head_action(g: Grid, e: ui.InputEvent) -> Option<Action> {
 
 priv fn body_action(g: Grid, body: Size, e: ui.InputEvent) -> Option<Action> {
     match e.kind {
-        .Down { button: .Left, .. } => press_action(g, body, Point { x: e.x.to_f64(), y: e.y.to_f64() })
+        .Down { button: .Left, clicks } => match press_action(g, body, Point { x: e.x.to_f64(), y: e.y.to_f64() }) {
+            .Some(.Select(cell)) if clicks == 2 => .Some(.Open(cell))
+            other => other
+        }
+        .Key { key: .Enter, .. } if e.mods == ui.Mods {} && g.cursor.row < g.layout.rows() && g.cursor.col < g.layout.cols() => .Some(.Open(g.cursor))
         .Key { key, .. } => if step_for(key, e.mods) is .Some(step) { .Some(.Move(step)) } else { .None }
         _ => shared_action(g, e)
     }

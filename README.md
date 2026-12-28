@@ -15,7 +15,7 @@ Add this to `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "datagrid", source: .Git { url: "https://github.com/k11q/datagrid.git", tag: "v0.1.1" }, allow_ffi: true }
+    Dep { name: "datagrid", source: .Git { url: "https://github.com/k11q/datagrid.git", tag: "v0.2.0" }, allow_ffi: true }
     Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
 ]
 ```
@@ -32,11 +32,15 @@ let grid = datagrid.Grid.new(datagrid.Layout.new([80.0, 200.0], 1000000, 24.0))
 datagrid.view(mut v, "rows", grid, size, ui.Theme.dark(),
     { col => "column ${col}" },
     { cell => "row ${cell.row}" },
+    { cell => .None },
     { action => Msg.Grid(action) })
 
 // In `on`, when a `Msg.Grid(action)` arrives:
 grid.apply(action, datagrid.body_size(size))
 ```
+
+The third function can return a background colour for a cell. `Action.Open(cell)` arrives when the
+user double-clicks a cell or presses Return, so that your app can show or edit it.
 
 ## Code
 

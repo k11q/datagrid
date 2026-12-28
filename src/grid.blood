@@ -27,6 +27,8 @@ pub enum Drag {
 pub enum Action {
     Scroll { dx: f64, dy: f64 }
     Select(Cell)
+    /// Return or a double-click on a cell. The grid only selects it; the app can show or edit it.
+    Open(Cell)
     Move(Step)
     GrabEdge(u64)
     GrabThumb { axis: Axis, at: f64 }
@@ -45,7 +47,7 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
         .Scroll { dx, dy } => {
             g.scroll = g.layout.clamp_scroll(Point { x: g.scroll.x + dx, y: g.scroll.y + dy }, view)
         }
-        .Select(cell) => g.move_to(cell, view)
+        .Select(cell) | .Open(cell) => g.move_to(cell, view)
         .Move(step) => {
             let page = std.num.max(std.f64.floor(view.h / g.layout.row_h()).to_u64(), 1)
             g.move_to(g.layout.step(g.cursor, step, page), view)
