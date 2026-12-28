@@ -6,6 +6,8 @@ pub const HEADER_H: f64 = 28.0
 const FONT_PT: f32 = 13.0
 /// How strongly the accent colours selected cells.
 const TINT: f32 = 0.08
+/// How much of the text's colour is under the row that the pointer is on.
+const HOVER: f32 = 0.035
 const RING_W: f32 = 1.5
 const CELL_PAD: f64 = 8.0
 const THUMB_W: f64 = 6.0
@@ -14,6 +16,16 @@ const THUMB_MARGIN: f64 = 2.0
 const TRACK_W: f64 = 14.0
 /// How close to a column edge the pointer must be to drag it.
 const GRAB_REACH: f64 = 4.0
+
+/// The widest that `fit_width` makes a column.
+pub const MAX_FIT_W: f64 = 480.0
+
+/// The width at which a column shows all `texts` whole, within limits.
+pub fn fit_width(texts: [str]) -> f64 {
+    let most: u64 = 0
+    for text in texts { most = std.num.max(most, std.text.str_width(text)) }
+    std.f64.clamp(std.f64.ceil(most.to_f64() * CHAR_W + 2.0 * CELL_PAD), MIN_COL_W, MAX_FIT_W)
+}
 
 /// The part of a `size` grid that shows rows.
 pub fn body_size(size: Size) -> Size { Size { h: std.f64.max(size.h - HEADER_H, 0.0), ..size } }
@@ -36,7 +48,7 @@ pub fn view<Msg>(
     theme: ui.Theme,
     title: |u64| -> str,
     look: |Cell| -> CellLook,
-    send: |Action| -> Msg,
+    send: |move Action| -> Msg,
 ) {
     let body = body_size(size)
     let rows = g.layout.visible_rows(g.scroll.y, body.h)
@@ -54,7 +66,7 @@ pub fn view<Msg>(
             if fixed.w > 0.0 { v.stack("fixed", fixed.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, fixed, theme, title) } }
             v.stack("moving", moving.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, moving, theme, title) }
         }
-        v.on_input { move e => reply(head_action(g, body, e)) { action => send(action) } }
+        v.on_input { move e => reply(head_action(g, body, e)) { move action => send(move action) } }
 
         v.row("body", ui.Box { h: .Fixed(body.h.to_f32()), style: body_style }) { mut v =>
             if fixed.w > 0.0 { v.stack("fixed", fixed.box(body.h, clip)) { mut v => paint_rows(mut v, g, fixed, rows, body.h, theme, look) } }
@@ -69,10 +81,10 @@ pub fn view<Msg>(
                 }
             }
         }
-        if g.cursor.row < g.layout.rows() && g.cursor.col < g.layout.cols() {
+        if g.has(g.cursor) {
             v.describe(0, "${title(g.cursor.col)}, row ${(g.numbers ?? 1) + g.cursor.row}: ${look(g.cursor).text}")
         }
-        v.on_input { move e => reply(body_action(g, body, e)) { action => send(action) } }
+        v.on_input { move e => reply(body_action(g, body, e)) { move action => send(move action) } }
     }
 }
 
@@ -102,6 +114,9 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h:
     let right = std.f64.min(size.w - pane.x, pane.w).to_f32()
     for row in rows.first..rows.end {
         let y = g.layout.row_y(row) - g.scroll.y
+        if g.hover == .Some(row) {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y.to_f32(), right, row_h.to_f32()), fill: ui.Color.mix_srgb(theme.bg, theme.text, HOVER) })
+        }
         if g.numbers is .Some(first) && pane.numbers > 0.0 {
             let area = ui.Rect.new(0.0, y.to_f32(), pane.numbers.to_f32(), row_h.to_f32())
             let chosen = g.whole_rows && sel_rows.contains(row)
@@ -126,7 +141,7 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h:
 
 /// A faint line at the right of each column, and a clearer one where the frozen ones end.
 priv fn paint_columns<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, h: f64, theme: ui.Theme) {
-    let faint = theme.border.with_alpha(theme.border.a * 0.5)
+    let faint = theme.border.scale_alpha(0.5)
     for col in pane.cols.first..pane.cols.end {
         paint_line(mut v, ui.Rect.new((g.layout.col_x(col + 1) - pane.x).to_f32() - 1.0, 0.0, 1.0, h.to_f32()), faint)
     }
@@ -135,18 +150,25 @@ priv fn paint_columns<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, h: f64, the
 }
 
 @inline
-priv fn reply<Msg>(action: Option<Action>, send: |Action| -> Msg) -> ui.Reply<Msg> {
-    match action { .Some(a) => .Send(send(a)), .None => .Pass }
+priv fn reply<Msg>(move action: Option<Action>, send: |move Action| -> Msg) -> ui.Reply<Msg> {
+    match move action { .Some(a) => .Send(send(move a)), .None => .Pass }
 }
 
 fn head_action(g: Grid, body: Size, e: ui.InputEvent) -> Option<Action> {
-    if e.kind is .Down { button: .Left, .. } {
-        let x = e.x.to_f64()
-        if g.edge_at(x, body) is .Some(col) { return .Some(.GrabEdge(col)) }
-        return if g.col_at(x, body) is .Some(col) { .Some(.Head { col, add: e.mods.opt }) } else { .None }
-    }
-    shared_action(g, e)
+    let .Down { clicks, .. } = e.kind else { return shared_action(g, e) }
+    let col = g.col_at(e.x.to_f64(), body)
+    if asks_menu(e) { return if col is .Some(col) { .Some(menu(.Head(col), e)) } else { .None } }
+    if !(e.kind is .Down { button: .Left, .. }) { return .None }
+    if g.edge_at(e.x.to_f64(), body) is .Some(edge) { return .Some(if clicks == 2 { .Fit(edge) } else { .GrabEdge(edge) }) }
+    if col is .Some(col) { .Some(.Head { col, add: e.mods.opt }) } else { .None }
 }
+
+/// Whether it is a right click, or a Control-click as on a Mac with one button.
+priv fn asks_menu(e: ui.InputEvent) -> bool {
+    match e.kind { .Down { button: .Right, .. } => true, .Down { button: .Left, .. } => e.mods.ctrl, _ => false }
+}
+
+priv fn menu(on: Target, e: ui.InputEvent) -> Action { .Menu { on, x: e.rect.x + e.x, y: e.rect.y + e.y } }
 
 /// The column at `x` of the view.
 priv fn Grid.col_at(g: Grid, x: f64, body: Size) -> Option<u64> {
@@ -162,33 +184,54 @@ priv fn Grid.edge_at(g: Grid, x: f64, body: Size) -> Option<u64> {
     if g.layout.edge_near(x - panes.numbers + g.scroll.x, GRAB_REACH) is .Some(col) && col >= panes.fixed { .Some(col) } else { .None }
 }
 
-priv fn body_action(g: Grid, body: Size, e: ui.InputEvent) -> Option<Action> {
+fn body_action(g: Grid, body: Size, e: ui.InputEvent) -> Option<Action> {
+    let at = Point { x: e.x.to_f64(), y: e.y.to_f64() }
+    let plain = e.mods == ui.Mods {}
     match e.kind {
-        .Down { button: .Left, clicks } => match press_action(g, body, Point { x: e.x.to_f64(), y: e.y.to_f64() }) {
-            .Some(.PressRow { row, .. }) => .Some(.PressRow { row, extend: e.mods.shift })
-            .Some(.Select(cell)) if e.mods.shift => .Some(.Extend(cell))
-            .Some(.Select(cell)) if clicks == 2 => .Some(.Open(cell))
-            other => other
+        .Down { .. } if asks_menu(e) => if g.target_at(at, body) is .Some(on) { .Some(menu(on, e)) } else { .None }
+        .Down { button: .Left, clicks } => press_action(g, body, at, clicks, e.mods.shift)
+        .Move if g.drag is .None => {
+            let row: Option<u64> = match g.target_at(at, body) { .Some(.Cell(Cell { row, .. }) | .Row(row)) => .Some(row), _ => .None }
+            if row != g.hover { .Some(.Hover(row)) } else { .None }
         }
-        .Key { key: .Enter, .. } if e.mods == ui.Mods {} && g.cursor.row < g.layout.rows() && g.cursor.col < g.layout.cols() => .Some(.Open(g.cursor))
+        .Leave if g.hover is .Some(_) => .Some(.Hover(.None))
         .Key { key: .Char { ch: 'c' }, .. } if e.mods == ui.Mods { cmd: true } => .Some(.Copy)
         .Key { key: .Char { ch: 'a' }, .. } if e.mods == ui.Mods { cmd: true } => .Some(.SelectAll)
-        .Key { key, .. } => if step_for(key, e.mods) is .Some(step) { .Some(if e.mods.shift { .ExtendBy(step) } else { .Move(step) }) } else { .None }
+        // Nothing to move to, open or change.
+        .Key { .. } | .Text { .. } if !g.has(g.cursor) => .None
+        .Text { text } if text != "" => .Some(.Type(text.clone()))
+        .Key { key: .Space, .. } if plain || e.mods == ui.Mods { shift: true } => .Some(.Type(" "))
+        .Key { key: .Backspace | .Delete, .. } if plain => .Some(.Delete)
+        .Key { key: .Enter, .. } if plain => .Some(.Open(g.cursor))
+        .Key { key, .. } => if step_for(key, e.mods) is .Some(step) {
+            .Some(if e.mods.shift && key != .Tab { .ExtendBy(step) } else { .Move(step) })
+        } else { .None }
         _ => shared_action(g, e)
     }
 }
 
-/// A press on a scrollbar takes hold of it; anywhere else it selects a cell.
-priv fn press_action(g: Grid, body: Size, at: Point) -> Option<Action> {
-    if at.x >= body.w - TRACK_W && g.thumb(.Y, body) is .Some(_) { return .Some(.GrabThumb { axis: .Y, at: at.y }) }
-    let panes = g.panes(body)
-    if at.y >= body.h - TRACK_W && at.x >= panes.left && g.thumb(.X, body) is .Some(_) { return .Some(.GrabThumb { axis: .X, at: at.x - panes.left }) }
+/// The cell or row number under a point of the view.
+priv fn Grid.target_at(g: Grid, at: Point, body: Size) -> Option<Target> {
     let content = g.content(at, body)
-    if at.x < panes.numbers {
+    if at.x < g.numbers_w() {
         let row = std.f64.floor(content.y / g.layout.row_h()).to_u64()
-        return if row < g.layout.rows() { .Some(.PressRow { row, extend: false }) } else { .None }
+        return if row < g.layout.rows() { .Some(.Row(row)) } else { .None }
     }
-    if g.layout.cell_at(content) is .Some(cell) { .Some(.Select(cell)) } else { .None }
+    if g.layout.cell_at(content) is .Some(cell) { .Some(.Cell(cell)) } else { .None }
+}
+
+/// A press on a scrollbar takes hold of it; anywhere else it selects.
+priv fn press_action(g: Grid, body: Size, at: Point, clicks: u32, extend: bool) -> Option<Action> {
+    let left = g.panes(body).left
+    if at.x >= body.w - TRACK_W && g.thumb(.Y, body) is .Some(_) { return .Some(.GrabThumb { axis: .Y, at: at.y }) }
+    if at.y >= body.h - TRACK_W && at.x >= left && g.thumb(.X, body) is .Some(_) { return .Some(.GrabThumb { axis: .X, at: at.x - left }) }
+    match g.target_at(at, body)? {
+        // The first click selected it, and may have moved the rows since.
+        .Cell(_) if clicks == 2 && !extend => .Some(.Open(g.cursor))
+        .Cell(cell) => .Some(.Press { cell, extend })
+        .Row(row) => .Some(.PressRow { row, extend })
+        .Head(_) => .None
+    }
 }
 
 /// Scrolling and dragging work the same over the header and the rows.
@@ -213,14 +256,15 @@ pub fn step_for(key: ui.KeyIn, mods: ui.Mods) -> Option<Step> {
         }
     }
     match key {
+        .Tab if !mods.ctrl && !mods.opt => .Some(if mods.shift { .Prev } else { .Next })
         .Up => .Some(.Up)
         .Down => .Some(.Down)
         .Left => .Some(.Left)
         .Right => .Some(.Right)
         .PageUp => .Some(.PageUp)
         .PageDown => .Some(.PageDown)
-        .Home => .Some(.RowStart)
-        .End => .Some(.RowEnd)
+        .Home => .Some(.First)
+        .End => .Some(.Last)
         _ => .None
     }
 }

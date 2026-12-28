@@ -15,7 +15,7 @@ priv fn draw(g: datagrid.Grid, mut v: ui.View<datagrid.Action>) {
     datagrid.view(mut v, "grid", g, SIZE, ui.Theme.dark(),
         { col => "col${col}" },
         { cell => look(cell) },
-        { action => action })
+        { move action => action })
 }
 
 /// The cell in the middle has a look of its own.
@@ -255,8 +255,12 @@ test "keys map to cursor steps" {
     let cmd = ui.Mods { cmd: true }
     assert datagrid.step_for(.Up, none) == .Some(.Up)
     assert datagrid.step_for(.PageDown, none) == .Some(.PageDown)
-    assert datagrid.step_for(.Home, none) == .Some(.RowStart)
-    assert datagrid.step_for(.End, none) == .Some(.RowEnd)
+    assert datagrid.step_for(.Home, none) == .Some(.First)
+    assert datagrid.step_for(.End, none) == .Some(.Last)
+    assert datagrid.step_for(.Tab, none) == .Some(.Next)
+    assert datagrid.step_for(.Tab, ui.Mods { shift: true }) == .Some(.Prev)
+    // The app may use it for its tabs.
+    assert datagrid.step_for(.Tab, ui.Mods { ctrl: true }) == .None
     assert datagrid.step_for(.Left, cmd) == .Some(.RowStart)
     assert datagrid.step_for(.Right, cmd) == .Some(.RowEnd)
     assert datagrid.step_for(.Up, cmd) == .Some(.First)
@@ -298,7 +302,7 @@ priv struct Log { grid: datagrid.Grid, seen: Vec<datagrid.Action> = [] }
 priv fn draw_log(state: Log, mut v: ui.View<datagrid.Action>) { draw(state.grid, mut v) }
 
 priv fn on_log(mut state: Log, move action: datagrid.Action, move cmds: ui.Cmds<datagrid.Action>) -> ui.Cmds<datagrid.Action> {
-    state.seen.push(action)
+    state.seen.push(action.clone())
     on(mut state.grid, action, move cmds)
 }
 
@@ -311,12 +315,12 @@ test "Return and double-click open a cell" {
         scene.input_with(mut state, input, draw_log, on_log)
         let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw_log)
     }
-    assert state.seen == [.Select(at(1, 1)), .Drop, .Open(at(1, 1))]
+    assert state.seen == [.Press { cell: at(1, 1), extend: false }, .Drop, .Open(at(1, 1))]
     state.seen = []
     for input in [ui.Input.Down { x: 10.0, y: 60.0 }, .Up { x: 10.0, y: 60.0 }, .Down { x: 10.0, y: 60.0 }, .Up { x: 10.0, y: 60.0 }] {
         scene.input_with(mut state, input, draw_log, on_log)
     }
-    assert state.seen == [.Select(at(1, 0)), .Drop, .Open(at(1, 0))]
+    assert state.seen == [.Press { cell: at(1, 0), extend: false }, .Drop, .Open(at(1, 0))]
 }
 
 test "opening selects the cell, and ignores cells that do not exist" {
@@ -415,4 +419,100 @@ test "the header finds frozen and scrolled columns" {
 test "screen readers get the shown row number" {
     let grid = frozen()
     assert open(grid).a11y.speak(ui.key("grid").child("body")).contains("col0, row 101: r0c0")
+}
+
+/// What an event on the rows does. The grid is at 300, 40 in the window.
+priv fn event(g: datagrid.Grid, move kind: ui.InputKind, x: f32, y: f32, mods: ui.Mods) -> Option<datagrid.Action> {
+    let body = datagrid.body_size(SIZE)
+    datagrid.body_action(g, body, ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(300.0, 40.0, 200.0, 100.0), mods, time_ns: 0 })
+}
+
+test "a right click and a Control-click ask for a menu, with the place in the window" {
+    let grid = frozen()
+    grid.scroll = datagrid.Point { x: 60.0, y: 20.0 }
+    let left = grid.numbers_w().to_f32()
+    let right = ui.InputKind.Down { button: .Right, clicks: 1 }
+    let none = ui.Mods {}
+    assert event(grid, .Down { button: .Right, clicks: 1 }, left + 10.0, 5.0, none) == .Some(.Menu { on: .Cell(at(1, 0)), x: left + 310.0, y: 45.0 })
+    assert event(grid, .Down { button: .Left, clicks: 1 }, left + 65.0, 5.0, ui.Mods { ctrl: true }) == .Some(.Menu { on: .Cell(at(1, 2)), x: left + 365.0, y: 45.0 })
+    assert event(grid, .Down { button: .Right, clicks: 2 }, 5.0, 25.0, none) == .Some(.Menu { on: .Row(2), x: 305.0, y: 65.0 })
+    let head = ui.InputEvent { kind: move right, x: left + 70.0, y: 6.0, rect: ui.Rect.new(300.0, 12.0, 200.0, 28.0), mods: none, time_ns: 0 }
+    assert datagrid.head_action(grid, datagrid.body_size(SIZE), head) == .Some(.Menu { on: .Head(2), x: left + 370.0, y: 18.0 })
+    let empty = datagrid.Grid.new(datagrid.Layout.new([], 0, 20.0))
+    assert event(empty, .Down { button: .Right, clicks: 1 }, 5.0, 5.0, none) == .None
+}
+
+test "typing and deleting reach the app, if there is a cell" {
+    let grid = sample()
+    let empty = datagrid.Grid.new(datagrid.Layout.new([], 0, 20.0))
+    let none = ui.Mods {}
+    assert event(grid, .Text { text: "ä" }, 0.0, 0.0, none) == .Some(.Type("ä"))
+    assert event(grid, .Key { key: .Space, repeat: false }, 0.0, 0.0, none) == .Some(.Type(" "))
+    assert event(grid, .Key { key: .Space, repeat: false }, 0.0, 0.0, ui.Mods { ctrl: true }) == .None
+    assert event(grid, .Key { key: .Backspace, repeat: false }, 0.0, 0.0, none) == .Some(.Delete)
+    assert event(grid, .Key { key: .Delete, repeat: false }, 0.0, 0.0, none) == .Some(.Delete)
+    assert event(grid, .Key { key: .Backspace, repeat: false }, 0.0, 0.0, ui.Mods { cmd: true }) == .None
+    assert event(grid, .Key { key: .Escape, repeat: false }, 0.0, 0.0, none) == .None
+    assert event(empty, .Text { text: "a" }, 0.0, 0.0, none) == .None
+    assert event(empty, .Key { key: .Delete, repeat: false }, 0.0, 0.0, none) == .None
+    assert event(empty, .Key { key: .Tab, repeat: false }, 0.0, 0.0, none) == .None
+}
+
+test "Tab moves back with Shift, and does not select" {
+    let grid = sample()
+    let scene = open(grid)
+    send(mut scene, mut grid, .Down { x: 120.0, y: 40.0 })
+    send(mut scene, mut grid, .Up { x: 120.0, y: 40.0 })
+    send(mut scene, mut grid, .Key { key: .Tab })
+    send(mut scene, mut grid, .Key { key: .Tab })
+    assert grid.cursor == at(1, 0)
+    send(mut scene, mut grid, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert grid.cursor == at(0, 2) && grid.anchor == grid.cursor
+}
+
+test "a double-click opens the cell that the first click hit, though the rows moved" {
+    let grid = datagrid.Grid.new(datagrid.Layout.new([100.0], 1000, 20.0))
+    let scene = open(grid)
+    send(mut scene, mut grid, .Wheel { x: 50.0, y: 60.0, dy: 10.0 })
+    // The sixth row shows only its upper half.
+    send(mut scene, mut grid, .Down { x: 50.0, y: 28.0 + 95.0 })
+    send(mut scene, mut grid, .Move { x: 51.0, y: 28.0 + 95.0 })
+    assert grid.scroll.y == 10.0 && grid.selection().0.end == 6
+    send(mut scene, mut grid, .Up { x: 51.0, y: 28.0 + 95.0 })
+    assert grid.scroll.y == 20.0 && grid.cursor == at(5, 0)
+    assert event(grid, .Down { button: .Left, clicks: 2 }, 50.0, 30.0, ui.Mods {}) == .Some(.Open(at(5, 0)))
+}
+
+test "a double-click on a column's edge asks to fit it" {
+    let grid = sample()
+    let press = ui.InputEvent { kind: .Down { button: .Left, clicks: 2 }, x: 99.0, y: 10.0, rect: ui.Rect.new(0.0, 0.0, 200.0, 28.0), mods: ui.Mods {}, time_ns: 0 }
+    assert datagrid.head_action(grid, datagrid.body_size(SIZE), press) == .Some(.Fit(0))
+}
+
+test "a width that fits shows every text whole, within limits" {
+    let texts = ["id", "a longer value"]
+    let width = datagrid.fit_width(texts)
+    let grid = datagrid.Grid.new(datagrid.Layout.new([width], 1, 20.0))
+    let scene = ui.Scene.open<datagrid.Action>(16, 600.0, 128.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(grid, mut shell, ui.OutlineText {}, { g, mut v =>
+        datagrid.view(mut v, "grid", g, datagrid.Size { w: 600.0, h: 128.0 }, ui.Theme.dark(), { _ => "a" }, { _ => datagrid.CellLook { text: "a longer value" } }, { move action => action })
+    })
+    assert painted(scene) == ["a", "a longer value"]
+    assert datagrid.fit_width([]) == datagrid.MIN_COL_W
+    assert datagrid.fit_width(["x".repeat(5000)]) == datagrid.MAX_FIT_W
+}
+
+test "the row under the pointer is told once, and not while dragging" {
+    let grid = sample()
+    assert event(grid, .Move, 50.0, 30.0, ui.Mods {}) == .Some(.Hover(.Some(1)))
+    grid.apply(.Hover(.Some(1)), datagrid.body_size(SIZE))
+    assert event(grid, .Move, 60.0, 31.0, ui.Mods {}) == .None
+    assert event(grid, .Leave, 0.0, 0.0, ui.Mods {}) == .Some(.Hover(.None))
+    let few = datagrid.Grid.new(datagrid.Layout.new([100.0], 1, 20.0))
+    assert event(few, .Move, 50.0, 30.0, ui.Mods {}) == .None
+    grid.apply(.Scroll { dx: 0.0, dy: 20.0 }, datagrid.body_size(SIZE))
+    assert grid.hover == .None
+    grid.apply(.Press { cell: at(1, 1), extend: false }, datagrid.body_size(SIZE))
+    assert event(grid, .Move, 50.0, 30.0, ui.Mods {}) == .Some(.Drag(datagrid.Point { x: 50.0, y: 30.0 }))
 }

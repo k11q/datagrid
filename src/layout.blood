@@ -17,7 +17,13 @@ pub fn Span.contains(s: Span, i: u64) -> bool { i >= s.first && i < s.end }
 
 /// One keyboard movement of the cell cursor.
 @derive(Copy, Eq, Show)
-pub enum Step { Up, Down, Left, Right, PageUp, PageDown, RowStart, RowEnd, First, Last }
+pub enum Step {
+    Up, Down, Left, Right, PageUp, PageDown, RowStart, RowEnd
+    /// The first and last row.
+    First, Last
+    /// The cell after or before, going on in the next or previous row.
+    Next, Prev
+}
 
 /// Fixed-height rows and individually sized columns.
 pub struct Layout {
@@ -120,6 +126,8 @@ pub fn Layout.step(l: Layout, from: Cell, step: Step, page: u64) -> Cell {
         .Right => Cell { col: std.num.min(from.col + 1, last_col), ..from }
         .PageUp => Cell { row: from.row.saturating_sub(page), ..from }
         .PageDown => Cell { row: std.num.min(from.row + page, last_row), ..from }
+        .Next => if from.col < last_col { Cell { col: from.col + 1, ..from } } else if from.row < last_row { Cell { row: from.row + 1, col: 0 } } else { from }
+        .Prev => if from.col > 0 { Cell { col: from.col - 1, ..from } } else if from.row > 0 { Cell { row: from.row - 1, col: last_col } } else { from }
         .RowStart => Cell { col: 0, ..from }
         .RowEnd => Cell { col: last_col, ..from }
         .First => Cell { row: 0, ..from }

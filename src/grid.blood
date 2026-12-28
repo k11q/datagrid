@@ -23,6 +23,8 @@ pub struct Grid {
     pub numbers: Option<u64> = .None
     /// How many columns at the left stay when the others scroll.
     pub frozen: u64 = 0
+    /// The row under the pointer.
+    pub hover: Option<u64> = .None
 }
 
 @derive(Copy, Eq, Show) pub enum Axis { X, Y }
@@ -52,29 +54,54 @@ struct Panes {
 }
 
 /// Positions are relative to the top left of the area below the header. On a scrollbar they are relative to its start.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum Action {
     Scroll { dx: f64, dy: f64 }
+    /// Selects one cell and shows it. For the app; the mouse sends `Press`.
     Select(Cell)
+    /// A press on a cell, with Shift if `extend`. The rows move only when the mouse is let go, or the cell
+    /// would leave the pointer.
+    Press { cell: Cell, extend: bool }
     /// A press on a row number, with Shift if `extend`.
     PressRow { row: u64, extend: bool }
     /// Return or a double-click on a cell. The grid only selects it; the app can show or edit it.
     Open(Cell)
     Move(Step)
-    /// Selects everything from the anchor to this cell.
+    /// Selects everything from the anchor to this cell. For the app.
     Extend(Cell)
     /// The same with the keyboard.
     ExtendBy(Step)
     SelectAll
     /// Command-C. The grid does nothing; the app can copy what is in `Grid.selection`.
     Copy
+    /// Text that was typed while a cell is selected. The grid only shows the cell; the app can edit it.
+    Type(str)
+    /// Backspace or Delete. The grid does nothing.
+    Delete
+    /// A right click or a Control-click, at this place in the window. It selects what it is on, unless that is
+    /// selected already. The app can open a menu.
+    Menu { on: Target, x: f32, y: f32 }
     /// A click on the name of a column. `add` means that Option was held. The grid does nothing; the
     /// app can sort.
     Head { col: u64, add: bool }
+    /// A double-click on the right edge of a column. The grid does nothing; the app can use `fit_width` and
+    /// `Grid.resize_col`.
+    Fit(u64)
+    /// The pointer is on another row.
+    Hover(Option<u64>)
     GrabEdge(u64)
     GrabThumb { axis: Axis, at: f64 }
     Drag(Point)
     Drop
+}
+
+@derive(Copy, Eq, Show)
+pub enum Target {
+    Cell(Cell)
+    /// The number of a row.
+    Row(u64)
+    /// The name of a column.
+    Head(u64)
 }
 
 /// Where a scroll thumb sits along its track.
@@ -87,31 +114,37 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
     match action {
         .Scroll { dx, dy } => {
             g.scroll_to(Point { x: g.scroll.x + dx, y: g.scroll.y + dy }, view)
+            g.hover = .None
         }
-        .Select(cell) => {
-            g.whole_rows = false
-            g.move_to(cell, view)
-            g.anchor = g.cursor
+        .Select(cell) | .Open(cell) => {
+            g.pick(cell, false)
+            g.reveal(view)
+            g.drag = .None
+        }
+        .Press { cell, extend } => {
+            g.pick(cell, extend)
             g.drag = .Some(.Cells)
         }
         .PressRow { row, extend } => {
+            g.pick(Cell { row, ..g.cursor }, extend)
             g.whole_rows = true
-            g.move_to(Cell { row, ..g.cursor }, view)
-            if !extend { g.anchor = g.cursor }
             g.drag = .Some(.Rows)
         }
-        .Open(cell) => {
-            g.whole_rows = false
-            g.move_to(cell, view)
-            g.anchor = g.cursor
+        .Menu { on, .. } => {
             g.drag = .None
+            let (rows, cols) = g.selection()
+            match on {
+                .Cell(cell) => if !rows.contains(cell.row) || !cols.contains(cell.col) { g.pick(cell, false) }
+                .Row(row) => if !g.whole_rows || !rows.contains(row) { g.pick(Cell { row, ..g.cursor }, false); g.whole_rows = true }
+                .Head(_) => ()
+            }
         }
         .Move(step) => {
             g.whole_rows = false
             g.move_by(step, view)
             g.anchor = g.cursor
         }
-        .Extend(cell) => { g.whole_rows = false; g.move_to(cell, view); g.drag = .Some(.Cells) }
+        .Extend(cell) => { g.pick(cell, true); g.reveal(view) }
         .ExtendBy(step) => g.move_by(step, view)
         .SelectAll => {
             g.whole_rows = false
@@ -129,19 +162,31 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
         .Drag(at) => match g.drag {
             .Some(.Edge(col)) => {
                 let panes = g.panes(view)
-                g.layout.resize_col(col, at.x - panes.numbers + if col < panes.fixed { 0.0 } else { g.scroll.x } - g.layout.col_x(col))
-                let at = g.scroll
-                g.scroll_to(at, view)
+                let right = at.x - panes.numbers + if col < panes.fixed { 0.0 } else { g.scroll.x }
+                let left = g.layout.col_x(col)
+                g.resize_col(col, right - left, view)
             }
             .Some(.Thumb { axis: .X, grip }) => g.drag_thumb(.X, at.x - g.panes(view).left - grip, view)
             .Some(.Thumb { axis: .Y, grip }) => g.drag_thumb(.Y, at.y - grip, view)
-            .Some(.Cells) => if g.layout.nearest(g.content(at, view)) is .Some(cell) { g.move_to(cell, view) }
-            .Some(.Rows) => if g.layout.nearest(g.content(at, view)) is .Some(cell) { g.move_to(Cell { row: cell.row, ..g.cursor }, view) }
+            .Some(.Cells) => if g.layout.nearest(g.content(at, view)) is .Some(cell) && cell != g.cursor { g.move_to(cell, view) }
+            .Some(.Rows) => if g.layout.nearest(g.content(at, view)) is .Some(cell) && cell.row != g.cursor.row { g.move_to(Cell { row: cell.row, ..g.cursor }, view) }
             .None => ()
         }
-        .Drop => g.drag = .None
-        .Head { .. } | .Copy => {}
+        .Drop => {
+            if g.drag is .Some(.Cells | .Rows) { g.reveal(view) }
+            g.drag = .None
+        }
+        .Type(_) => g.reveal(view)
+        .Hover(row) => g.hover = row
+        .Head { .. } | .Copy | .Delete | .Fit(_) => {}
     }
+}
+
+/// Sets the width of a column, and keeps the scroll position inside the content.
+pub fn Grid.resize_col(mut g: Grid, col: u64, w: f64, view: Size) {
+    g.layout.resize_col(col, w)
+    let at = g.scroll
+    g.scroll_to(at, view)
 }
 
 /// How much the row numbers take.
@@ -193,9 +238,24 @@ priv fn Grid.move_by(mut g: Grid, step: Step, view: Size) {
     g.move_to(g.layout.step(g.cursor, step, page), view)
 }
 
+fn Grid.has(g: Grid, cell: Cell) -> bool { cell.row < g.layout.rows() && cell.col < g.layout.cols() }
+
+/// Selects a cell, or everything from the anchor to it.
+priv fn Grid.pick(mut g: Grid, cell: Cell, extend: bool) {
+    g.whole_rows = false
+    if g.has(cell) { g.cursor = cell }
+    if !extend { g.anchor = g.cursor }
+}
+
 priv fn Grid.move_to(mut g: Grid, cell: Cell, view: Size) {
-    if cell.row >= g.layout.rows() || cell.col >= g.layout.cols() { return }
-    g.cursor = cell
+    if g.has(cell) { g.cursor = cell }
+    g.reveal(view)
+}
+
+/// Scrolls the least distance that shows the cursor.
+priv fn Grid.reveal(mut g: Grid, view: Size) {
+    let cell = g.cursor
+    if !g.has(cell) { return }
     let panes = g.panes(view)
     // Frozen columns cover what is scrolled below them.
     let frozen = panes.left - panes.numbers
