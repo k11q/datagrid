@@ -212,6 +212,21 @@ test "pressing the middle of a header changes nothing" {
     assert grid.drag == .None
 }
 
+test "a click on a header names its column" {
+    let grid = sample()
+    let last = grid.layout.size().w.to_f32()
+    assert pressed(grid, 50.0, false) == .Some(.Head { col: 0, add: false })
+    assert pressed(grid, 140.0, true) == .Some(.Head { col: 1, add: true })
+    assert pressed(grid, last + 50.0, false) == .None
+    grid.scroll.x = 30.0
+    assert pressed(grid, 85.0, false) == .Some(.Head { col: 1, add: false })
+}
+
+/// What a press on the header does.
+priv fn pressed(g: datagrid.Grid, x: f32, opt: bool) -> Option<datagrid.Action> {
+    datagrid.head_action(g, ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x, y: 10.0, rect: ui.Rect.new(0.0, 0.0, 200.0, 28.0), mods: ui.Mods { opt }, time_ns: 0 })
+}
+
 test "keys map to cursor steps" {
     let none = ui.Mods {}
     let cmd = ui.Mods { cmd: true }

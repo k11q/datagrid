@@ -78,10 +78,11 @@ priv fn reply<Msg>(action: Option<Action>, send: |Action| -> Msg) -> ui.Reply<Ms
     match action { .Some(a) => .Send(send(a)), .None => .Pass }
 }
 
-priv fn head_action(g: Grid, e: ui.InputEvent) -> Option<Action> {
+fn head_action(g: Grid, e: ui.InputEvent) -> Option<Action> {
     if e.kind is .Down { button: .Left, .. } {
         if g.layout.edge_near(e.x.to_f64() + g.scroll.x, GRAB_REACH) is .Some(col) { return .Some(.GrabEdge(col)) }
-        return .None
+        let under = g.layout.visible_cols(e.x.to_f64() + g.scroll.x, 1.0)
+        return if under.is_empty() { .None } else { .Some(.Head { col: under.first, add: e.mods.opt }) }
     }
     shared_action(g, e)
 }

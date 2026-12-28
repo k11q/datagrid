@@ -30,6 +30,9 @@ pub enum Action {
     /// Return or a double-click on a cell. The grid only selects it; the app can show or edit it.
     Open(Cell)
     Move(Step)
+    /// A click on the name of a column. `add` means that Option was held. The grid does nothing; the
+    /// app can sort.
+    Head { col: u64, add: bool }
     GrabEdge(u64)
     GrabThumb { axis: Axis, at: f64 }
     Drag(Point)
@@ -69,6 +72,7 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
             .None => ()
         }
         .Drop => g.drag = .None
+        .Head { .. } => {}
     }
 }
 
