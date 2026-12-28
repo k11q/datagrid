@@ -40,51 +40,98 @@ pub fn view<Msg>(
 ) {
     let body = body_size(size)
     let rows = g.layout.visible_rows(g.scroll.y, body.h)
-    let cols = g.layout.visible_cols(g.scroll.x, body.w)
-    let advance = v.measure_text("0", font()).to_f64()
+    let panes = g.panes(body)
+    let fixed = Pane { cols: Span { first: 0, end: panes.fixed }, x: -panes.numbers, w: panes.left, numbers: panes.numbers, frozen: panes.fixed > 0 }
+    let start = g.scroll.x + panes.left - panes.numbers
+    let moving = Pane { cols: g.layout.visible_cols(start, body.w - panes.left), x: start, w: std.f64.max(body.w - panes.left, 0.0) }
+    let clip = v.style(ui.Style { clip_children: true })
     let head_style = v.style(ui.Style { bg: .Some(theme.surface), clip_children: true })
-    let (sel_rows, sel_cols) = g.selection()
     let body_style = v.style(ui.Style { bg: .Some(theme.bg), clip_children: true })
 
+    // Two groups side by side, so that what is scrolled sideways cannot cover what stays.
     v.col(key, ui.Box { w: .Fixed(size.w.to_f32()), h: .Fixed(size.h.to_f32()) }) { mut v =>
-        v.stack("head", ui.Box { h: .Fixed(HEADER_H.to_f32()), style: head_style }) { mut v =>
-            for col in cols.first..cols.end { paint_title(mut v, title(col), g.cell_rect(col, 0.0, HEADER_H), theme) }
-            paint_lines(mut v, g, cols, Span { first: 0, end: 0 }, size.w, HEADER_H, theme)
-            paint_line(mut v, ui.Rect.new(0.0, HEADER_H.to_f32() - 1.0, size.w.to_f32(), 1.0), theme.border)
+        v.row("head", ui.Box { h: .Fixed(HEADER_H.to_f32()), style: head_style }) { mut v =>
+            if fixed.w > 0.0 { v.stack("fixed", fixed.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, fixed, theme, title) } }
+            v.stack("moving", moving.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, moving, theme, title) }
         }
-        v.on_input { move e => reply(head_action(g, e)) { action => send(action) } }
+        v.on_input { move e => reply(head_action(g, body, e)) { action => send(action) } }
 
-        v.stack("body", ui.Box { h: .Fixed(body.h.to_f32()), style: body_style }) { mut v =>
-            for row in rows.first..rows.end {
-                for col in cols.first..cols.end {
-                    let cell = Cell { row, col }
-                    let area = g.cell_rect(col, g.layout.row_y(row) - g.scroll.y, g.layout.row_h())
-                    let CellLook { text, color, fill, right } = look(cell)
-                    if fill is .Some(fill) { let _ = v.paint_rect(ui.PaintRect { at: area, fill }) }
-                    if sel_rows.contains(row) && sel_cols.contains(col) {
-                        let _ = v.paint_rect(ui.PaintRect { at: area, fill: theme.accent.with_alpha(TINT) })
-                    }
-                    paint_value(mut v, text, area, advance, color ?? theme.text, right)
+        v.row("body", ui.Box { h: .Fixed(body.h.to_f32()), style: body_style }) { mut v =>
+            if fixed.w > 0.0 { v.stack("fixed", fixed.box(body.h, clip)) { mut v => paint_rows(mut v, g, fixed, rows, body.h, theme, look) } }
+            v.stack("moving", moving.box(body.h, clip)) { mut v =>
+                paint_rows(mut v, g, moving, rows, body.h, theme, look)
+                let inset = THUMB_W + THUMB_MARGIN
+                if g.thumb(.Y, body) is .Some(thumb) {
+                    paint_thumb(mut v, Point { x: moving.w - inset, y: thumb.at }, Size { w: THUMB_W, h: thumb.len }, theme)
                 }
-            }
-            paint_lines(mut v, g, cols, rows, body.w, body.h, theme)
-            if rows.contains(g.cursor.row) && cols.contains(g.cursor.col) {
-                let at = g.cell_rect(g.cursor.col, g.layout.row_y(g.cursor.row) - g.scroll.y, g.layout.row_h())
-                let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), border_w: RING_W, border_color: theme.accent })
-            }
-            let inset = THUMB_W + THUMB_MARGIN
-            if g.thumb(.Y, body) is .Some(thumb) {
-                paint_thumb(mut v, Point { x: body.w - inset, y: thumb.at }, Size { w: THUMB_W, h: thumb.len }, theme)
-            }
-            if g.thumb(.X, body) is .Some(thumb) {
-                paint_thumb(mut v, Point { x: thumb.at, y: body.h - inset }, Size { w: thumb.len, h: THUMB_W }, theme)
+                if g.thumb(.X, body) is .Some(thumb) {
+                    paint_thumb(mut v, Point { x: thumb.at, y: body.h - inset }, Size { w: thumb.len, h: THUMB_W }, theme)
+                }
             }
         }
         if g.cursor.row < g.layout.rows() && g.cursor.col < g.layout.cols() {
-            v.describe(0, "${title(g.cursor.col)}, row ${g.cursor.row + 1}: ${look(g.cursor).text}")
+            v.describe(0, "${title(g.cursor.col)}, row ${(g.numbers ?? 1) + g.cursor.row}: ${look(g.cursor).text}")
         }
         v.on_input { move e => reply(body_action(g, body, e)) { action => send(action) } }
     }
+}
+
+/// Columns that are painted together. `x` is the content at its left edge.
+@derive(Copy)
+priv struct Pane { cols: Span, x: f64, w: f64, numbers: f64 = 0.0, frozen: bool = false }
+
+priv fn Pane.box(p: Pane, h: f64, style: ui.StyleId) -> ui.Box { ui.Box { w: .Fixed(p.w.to_f32()), h: .Fixed(h.to_f32()), style } }
+
+/// Where a cell is painted. Subtracting before narrowing to `f32` keeps far rows sharp.
+priv fn Pane.cell_rect(p: Pane, g: Grid, col: u64, y: f64, h: f64) -> ui.Rect {
+    ui.Rect.new((g.layout.col_x(col) - p.x).to_f32(), y.to_f32(), g.layout.col_w(col).to_f32(), h.to_f32())
+}
+
+priv fn paint_head<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, theme: ui.Theme, title: |u64| -> str) {
+    for col in pane.cols.first..pane.cols.end { paint_title(mut v, title(col), pane.cell_rect(g, col, 0.0, HEADER_H), theme) }
+    paint_columns(mut v, g, pane, HEADER_H, theme)
+    paint_line(mut v, ui.Rect.new(0.0, HEADER_H.to_f32() - 1.0, pane.w.to_f32(), 1.0), theme.border)
+}
+
+priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h: f64, theme: ui.Theme, look: |Cell| -> CellLook) {
+    let advance = v.measure_text("0", font()).to_f64()
+    let (sel_rows, sel_cols) = g.selection()
+    let tint = theme.accent.with_alpha(TINT)
+    let size = g.layout.size()
+    let row_h = g.layout.row_h()
+    let right = std.f64.min(size.w - pane.x, pane.w).to_f32()
+    for row in rows.first..rows.end {
+        let y = g.layout.row_y(row) - g.scroll.y
+        if g.numbers is .Some(first) && pane.numbers > 0.0 {
+            let area = ui.Rect.new(0.0, y.to_f32(), pane.numbers.to_f32(), row_h.to_f32())
+            let chosen = g.whole_rows && sel_rows.contains(row)
+            if chosen { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
+            paint_value(mut v, "${first + row}", area, advance, if chosen { theme.text } else { theme.subtle }, true)
+        }
+        for col in pane.cols.first..pane.cols.end {
+            let area = pane.cell_rect(g, col, y, row_h)
+            let CellLook { text, color, fill, right } = look(Cell { row, col })
+            if fill is .Some(fill) { let _ = v.paint_rect(ui.PaintRect { at: area, fill }) }
+            if sel_rows.contains(row) && sel_cols.contains(col) { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
+            paint_value(mut v, text, area, advance, color ?? theme.text, right)
+        }
+        paint_line(mut v, ui.Rect.new(0.0, (y + row_h).to_f32() - 1.0, right, 1.0), theme.border)
+    }
+    paint_columns(mut v, g, pane, std.f64.min(size.h - g.scroll.y, h), theme)
+    if rows.contains(g.cursor.row) && pane.cols.contains(g.cursor.col) {
+        let at = pane.cell_rect(g, g.cursor.col, g.layout.row_y(g.cursor.row) - g.scroll.y, row_h)
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), border_w: RING_W, border_color: theme.accent })
+    }
+}
+
+/// A faint line at the right of each column, and a clearer one where the frozen ones end.
+priv fn paint_columns<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, h: f64, theme: ui.Theme) {
+    let faint = theme.border.with_alpha(theme.border.a * 0.5)
+    for col in pane.cols.first..pane.cols.end {
+        paint_line(mut v, ui.Rect.new((g.layout.col_x(col + 1) - pane.x).to_f32() - 1.0, 0.0, 1.0, h.to_f32()), faint)
+    }
+    if pane.numbers > 0.0 { paint_line(mut v, ui.Rect.new(pane.numbers.to_f32() - 1.0, 0.0, 1.0, h.to_f32()), faint) }
+    if pane.frozen { paint_line(mut v, ui.Rect.new(pane.w.to_f32() - 1.0, 0.0, 1.0, h.to_f32()), theme.border) }
 }
 
 @inline
@@ -92,18 +139,33 @@ priv fn reply<Msg>(action: Option<Action>, send: |Action| -> Msg) -> ui.Reply<Ms
     match action { .Some(a) => .Send(send(a)), .None => .Pass }
 }
 
-fn head_action(g: Grid, e: ui.InputEvent) -> Option<Action> {
+fn head_action(g: Grid, body: Size, e: ui.InputEvent) -> Option<Action> {
     if e.kind is .Down { button: .Left, .. } {
-        if g.layout.edge_near(e.x.to_f64() + g.scroll.x, GRAB_REACH) is .Some(col) { return .Some(.GrabEdge(col)) }
-        let under = g.layout.visible_cols(e.x.to_f64() + g.scroll.x, 1.0)
-        return if under.is_empty() { .None } else { .Some(.Head { col: under.first, add: e.mods.opt }) }
+        let x = e.x.to_f64()
+        if g.edge_at(x, body) is .Some(col) { return .Some(.GrabEdge(col)) }
+        return if g.col_at(x, body) is .Some(col) { .Some(.Head { col, add: e.mods.opt }) } else { .None }
     }
     shared_action(g, e)
+}
+
+/// The column at `x` of the view.
+priv fn Grid.col_at(g: Grid, x: f64, body: Size) -> Option<u64> {
+    let under = g.layout.visible_cols(g.content(Point { x, y: 0.0 }, body).x, 1.0)
+    if x < g.numbers_w() || under.is_empty() { .None } else { .Some(under.first) }
+}
+
+/// The column whose right edge can be dragged at `x` of the view.
+priv fn Grid.edge_at(g: Grid, x: f64, body: Size) -> Option<u64> {
+    let panes = g.panes(body)
+    if panes.fixed > 0 && g.layout.edge_near(x - panes.numbers, GRAB_REACH) is .Some(col) && col < panes.fixed { return .Some(col) }
+    if x < panes.left { return .None }
+    if g.layout.edge_near(x - panes.numbers + g.scroll.x, GRAB_REACH) is .Some(col) && col >= panes.fixed { .Some(col) } else { .None }
 }
 
 priv fn body_action(g: Grid, body: Size, e: ui.InputEvent) -> Option<Action> {
     match e.kind {
         .Down { button: .Left, clicks } => match press_action(g, body, Point { x: e.x.to_f64(), y: e.y.to_f64() }) {
+            .Some(.PressRow { row, .. }) => .Some(.PressRow { row, extend: e.mods.shift })
             .Some(.Select(cell)) if e.mods.shift => .Some(.Extend(cell))
             .Some(.Select(cell)) if clicks == 2 => .Some(.Open(cell))
             other => other
@@ -119,8 +181,13 @@ priv fn body_action(g: Grid, body: Size, e: ui.InputEvent) -> Option<Action> {
 /// A press on a scrollbar takes hold of it; anywhere else it selects a cell.
 priv fn press_action(g: Grid, body: Size, at: Point) -> Option<Action> {
     if at.x >= body.w - TRACK_W && g.thumb(.Y, body) is .Some(_) { return .Some(.GrabThumb { axis: .Y, at: at.y }) }
-    if at.y >= body.h - TRACK_W && g.thumb(.X, body) is .Some(_) { return .Some(.GrabThumb { axis: .X, at: at.x }) }
-    let content = Point { x: at.x + g.scroll.x, y: at.y + g.scroll.y }
+    let panes = g.panes(body)
+    if at.y >= body.h - TRACK_W && at.x >= panes.left && g.thumb(.X, body) is .Some(_) { return .Some(.GrabThumb { axis: .X, at: at.x - panes.left }) }
+    let content = g.content(at, body)
+    if at.x < panes.numbers {
+        let row = std.f64.floor(content.y / g.layout.row_h()).to_u64()
+        return if row < g.layout.rows() { .Some(.PressRow { row, extend: false }) } else { .None }
+    }
     if g.layout.cell_at(content) is .Some(cell) { .Some(.Select(cell)) } else { .None }
 }
 
@@ -164,25 +231,8 @@ pub fn cell_text(value: str, width: u64) -> str {
     ui.tokens.fit(line, width, .Right)
 }
 
-/// Where a cell is painted. Subtracting before narrowing to `f32` keeps far rows sharp.
-priv fn Grid.cell_rect(g: Grid, col: u64, y: f64, h: f64) -> ui.Rect {
-    ui.Rect.new((g.layout.col_x(col) - g.scroll.x).to_f32(), y.to_f32(), g.layout.col_w(col).to_f32(), h.to_f32())
-}
-
 priv fn font() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MONO) }
 priv fn title_font() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MEDIUM) }
-
-/// A line below each row, and a fainter one at the right of each column, as far as there are cells.
-priv fn paint_lines<Msg>(mut v: ui.View<Msg>, g: Grid, cols: Span, rows: Span, w: f64, h: f64, theme: ui.Theme) {
-    let end = g.layout.size()
-    let (right, bottom) = (std.f64.min(end.w - g.scroll.x, w).to_f32(), std.f64.min(end.h - g.scroll.y, h).to_f32())
-    for row in rows.first..rows.end {
-        paint_line(mut v, ui.Rect.new(0.0, (g.layout.row_y(row + 1) - g.scroll.y).to_f32() - 1.0, right, 1.0), theme.border)
-    }
-    for col in cols.first..cols.end {
-        paint_line(mut v, ui.Rect.new((g.layout.col_x(col + 1) - g.scroll.x).to_f32() - 1.0, 0.0, 1.0, bottom), theme.border.with_alpha(theme.border.a * 0.5))
-    }
-}
 
 priv fn paint_line<Msg>(mut v: ui.View<Msg>, at: ui.Rect, fill: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at, fill }) }
 

@@ -3,6 +3,12 @@ namespace datagrid
 
 /// The shortest a scroll thumb gets, so it can still be grabbed.
 pub const MIN_THUMB: f64 = 24.0
+/// Room for one character of a cell.
+pub const CHAR_W: f64 = 8.25
+/// Space on each side of a row number.
+const NUMBER_PAD: f64 = 10.0
+/// Columns are frozen only if this much is left for the others.
+const MIN_ROOM: f64 = 60.0
 
 pub struct Grid {
     pub layout: Layout
@@ -10,7 +16,13 @@ pub struct Grid {
     pub cursor: Cell = Cell { row: 0, col: 0 }
     /// The other end of the selection.
     pub anchor: Cell = Cell { row: 0, col: 0 }
+    /// Whole rows are selected, not cells.
+    pub whole_rows: bool = false
     pub drag: Option<Drag> = .None
+    /// The number of the first row. `None` shows no row numbers.
+    pub numbers: Option<u64> = .None
+    /// How many columns at the left stay when the others scroll.
+    pub frozen: u64 = 0
 }
 
 @derive(Copy, Eq, Show) pub enum Axis { X, Y }
@@ -24,13 +36,28 @@ pub enum Drag {
     Thumb { axis: Axis, grip: f64 }
     /// The end of the selection.
     Cells
+    /// The same, for whole rows.
+    Rows
 }
 
-/// Positions are relative to the top left of the rows.
+/// How the width of a view is shared.
+@derive(Copy)
+struct Panes {
+    /// How much the row numbers take.
+    numbers: f64
+    /// How many columns are frozen.
+    fixed: u64
+    /// Where the columns that scroll begin.
+    left: f64
+}
+
+/// Positions are relative to the top left of the area below the header. On a scrollbar they are relative to its start.
 @derive(Copy, Eq, Show)
 pub enum Action {
     Scroll { dx: f64, dy: f64 }
     Select(Cell)
+    /// A press on a row number, with Shift if `extend`.
+    PressRow { row: u64, extend: bool }
     /// Return or a double-click on a cell. The grid only selects it; the app can show or edit it.
     Open(Cell)
     Move(Step)
@@ -59,25 +86,35 @@ pub fn Grid.new(move layout: Layout) -> Grid { Grid { layout } }
 pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
     match action {
         .Scroll { dx, dy } => {
-            g.scroll = g.layout.clamp_scroll(Point { x: g.scroll.x + dx, y: g.scroll.y + dy }, view)
+            g.scroll_to(Point { x: g.scroll.x + dx, y: g.scroll.y + dy }, view)
         }
         .Select(cell) => {
+            g.whole_rows = false
             g.move_to(cell, view)
             g.anchor = g.cursor
             g.drag = .Some(.Cells)
         }
+        .PressRow { row, extend } => {
+            g.whole_rows = true
+            g.move_to(Cell { row, ..g.cursor }, view)
+            if !extend { g.anchor = g.cursor }
+            g.drag = .Some(.Rows)
+        }
         .Open(cell) => {
+            g.whole_rows = false
             g.move_to(cell, view)
             g.anchor = g.cursor
             g.drag = .None
         }
         .Move(step) => {
+            g.whole_rows = false
             g.move_by(step, view)
             g.anchor = g.cursor
         }
-        .Extend(cell) => { g.move_to(cell, view); g.drag = .Some(.Cells) }
+        .Extend(cell) => { g.whole_rows = false; g.move_to(cell, view); g.drag = .Some(.Cells) }
         .ExtendBy(step) => g.move_by(step, view)
         .SelectAll => {
+            g.whole_rows = false
             // Without scrolling away from what the user sees.
             g.anchor = Cell { row: 0, col: 0 }
             g.cursor = Cell { row: g.layout.rows().saturating_sub(1), col: g.layout.cols().saturating_sub(1) }
@@ -91,12 +128,15 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
         }
         .Drag(at) => match g.drag {
             .Some(.Edge(col)) => {
-                g.layout.resize_col(col, at.x + g.scroll.x - g.layout.col_x(col))
-                g.scroll = g.layout.clamp_scroll(g.scroll, view)
+                let panes = g.panes(view)
+                g.layout.resize_col(col, at.x - panes.numbers + if col < panes.fixed { 0.0 } else { g.scroll.x } - g.layout.col_x(col))
+                let at = g.scroll
+                g.scroll_to(at, view)
             }
-            .Some(.Thumb { axis: .X, grip }) => g.drag_thumb(.X, at.x - grip, view)
+            .Some(.Thumb { axis: .X, grip }) => g.drag_thumb(.X, at.x - g.panes(view).left - grip, view)
             .Some(.Thumb { axis: .Y, grip }) => g.drag_thumb(.Y, at.y - grip, view)
-            .Some(.Cells) => if g.layout.nearest(Point { x: at.x + g.scroll.x, y: at.y + g.scroll.y }) is .Some(cell) { g.move_to(cell, view) }
+            .Some(.Cells) => if g.layout.nearest(g.content(at, view)) is .Some(cell) { g.move_to(cell, view) }
+            .Some(.Rows) => if g.layout.nearest(g.content(at, view)) is .Some(cell) { g.move_to(Cell { row: cell.row, ..g.cursor }, view) }
             .None => ()
         }
         .Drop => g.drag = .None
@@ -104,20 +144,44 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
     }
 }
 
+/// How much the row numbers take.
+pub fn Grid.numbers_w(g: Grid) -> f64 {
+    let .Some(first) = g.numbers else { return 0.0 }
+    std.f64.ceil("${first + g.layout.rows().saturating_sub(1)}".len().to_f64() * CHAR_W + 2.0 * NUMBER_PAD)
+}
+
+fn Grid.panes(g: Grid, view: Size) -> Panes {
+    let numbers = g.numbers_w()
+    let fixed = std.num.min(g.frozen, g.layout.cols())
+    let left = numbers + g.layout.col_x(fixed)
+    // Otherwise the other columns could never be seen.
+    if left + MIN_ROOM > view.w { Panes { numbers, fixed: 0, left: numbers } } else { Panes { numbers, fixed, left } }
+}
+
+/// The content under a point of the view.
+fn Grid.content(g: Grid, at: Point, view: Size) -> Point {
+    let panes = g.panes(view)
+    let still = panes.fixed > 0 && at.x < panes.left
+    Point { x: at.x - panes.numbers + if still { 0.0 } else { g.scroll.x }, y: at.y + g.scroll.y }
+}
+
+/// The nearest scroll position that shows only content.
+priv fn Grid.scroll_to(mut g: Grid, wanted: Point, view: Size) {
+    g.scroll = g.layout.clamp_scroll(wanted, Size { w: std.f64.max(view.w - g.numbers_w(), 0.0), h: view.h })
+}
+
 /// Scrolls so that the thumb on `axis` starts at `start`.
 priv fn Grid.drag_thumb(mut g: Grid, axis: Axis, start: f64, view: Size) {
     let .Some(thumb) = g.thumb(axis, view) else { return }
-    let size = g.layout.size()
-    let wanted = match axis {
-        .X => Point { x: start * (size.w - view.w) / (view.w - thumb.len), ..g.scroll }
-        .Y => Point { y: start * (size.h - view.h) / (view.h - thumb.len), ..g.scroll }
-    }
-    g.scroll = g.layout.clamp_scroll(wanted, view)
+    let (content, room) = g.along(axis, view)
+    let at = start * (content - room) / (room - thumb.len)
+    g.scroll_to(match axis { .X => Point { x: at, ..g.scroll }, .Y => Point { y: at, ..g.scroll } }, view)
 }
 
-/// The selected rows and columns. Empty in an empty grid.
+/// The selected rows and columns, which are all columns if `whole_rows`. Empty in an empty grid.
 pub fn Grid.selection(g: Grid) -> (Span, Span) {
-    (between(g.anchor.row, g.cursor.row, g.layout.rows()), between(g.anchor.col, g.cursor.col, g.layout.cols()))
+    let cols = g.layout.cols()
+    (between(g.anchor.row, g.cursor.row, g.layout.rows()), if g.whole_rows { Span { first: 0, end: cols } } else { between(g.anchor.col, g.cursor.col, cols) })
 }
 
 priv fn between(a: u64, b: u64, count: u64) -> Span {
@@ -132,16 +196,24 @@ priv fn Grid.move_by(mut g: Grid, step: Step, view: Size) {
 priv fn Grid.move_to(mut g: Grid, cell: Cell, view: Size) {
     if cell.row >= g.layout.rows() || cell.col >= g.layout.cols() { return }
     g.cursor = cell
-    g.scroll = g.layout.reveal(cell, g.scroll, view)
+    let panes = g.panes(view)
+    // Frozen columns cover what is scrolled below them.
+    let frozen = panes.left - panes.numbers
+    let shown = g.layout.reveal(cell, Point { x: g.scroll.x + frozen, y: g.scroll.y }, Size { w: view.w - panes.left, h: view.h })
+    g.scroll = Point { x: if g.whole_rows || cell.col < panes.fixed { g.scroll.x } else { shown.x - frozen }, y: shown.y }
+}
+
+/// The length of what scrolls on `axis`, and the room to show it.
+priv fn Grid.along(g: Grid, axis: Axis, view: Size) -> (f64, f64) {
+    let size = g.layout.size()
+    let panes = g.panes(view)
+    match axis { .X => (size.w - (panes.left - panes.numbers), view.w - panes.left), .Y => (size.h, view.h) }
 }
 
 /// `None` when there is nothing to scroll, or no room for a thumb to move.
 pub fn Grid.thumb(g: Grid, axis: Axis, view: Size) -> Option<Thumb> {
-    let size = g.layout.size()
-    match axis {
-        .X => thumb_in(g.scroll.x, size.w, view.w)
-        .Y => thumb_in(g.scroll.y, size.h, view.h)
-    }
+    let (content, room) = g.along(axis, view)
+    thumb_in(match axis { .X => g.scroll.x, .Y => g.scroll.y }, content, room)
 }
 
 priv fn thumb_in(scroll: f64, content: f64, view: f64) -> Option<Thumb> {

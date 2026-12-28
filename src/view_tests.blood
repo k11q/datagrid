@@ -247,7 +247,7 @@ test "a click on a header names its column" {
 
 /// What a press on the header does.
 priv fn pressed(g: datagrid.Grid, x: f32, opt: bool) -> Option<datagrid.Action> {
-    datagrid.head_action(g, ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x, y: 10.0, rect: ui.Rect.new(0.0, 0.0, 200.0, 28.0), mods: ui.Mods { opt }, time_ns: 0 })
+    datagrid.head_action(g, datagrid.body_size(SIZE), ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x, y: 10.0, rect: ui.Rect.new(0.0, 0.0, 200.0, 28.0), mods: ui.Mods { opt }, time_ns: 0 })
 }
 
 test "keys map to cursor steps" {
@@ -341,4 +341,78 @@ test "the mouse and the keyboard select several cells" {
     assert grid.selection().0.end == dragged.0.end + 1
     send(mut scene, mut grid, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
     assert grid.selection().0.end == 1000
+}
+
+/// Row numbers from 101, which take 45 points, and the first column frozen at 60 points.
+priv fn frozen() -> datagrid.Grid {
+    let grid = datagrid.Grid.new(datagrid.Layout.new([60.0, 50.0, 200.0], 800, 20.0))
+    grid.numbers = .Some(101)
+    grid.frozen = 1
+    grid
+}
+
+/// Where the text's own pane starts in the grid, plus its place in there.
+priv fn text_x(scene: ui.Scene<datagrid.Action>, wanted: str) -> Option<f64> {
+    let texts = painted(scene)
+    for i in 0..texts.len() {
+        let mark = scene.slab.v.decl.paint_texts[i]
+        if texts[i] == wanted && scene.rect_of(scene.slab.v.decl.id[mark.node.to_u64()]) is .Some(pane) { return .Some(tenths(pane.x + mark.x)) }
+    }
+    .None
+}
+
+test "row numbers and frozen columns do not scroll sideways" {
+    let grid = frozen()
+    let left = grid.numbers_w()
+    let scene = open(grid)
+    let before = (text_x(scene, "101"), text_x(scene, "r0c0"), text_x(scene, "col0"))
+    assert before.1 == .Some(left + 8.0) && before.2 == before.1
+    assert text_x(scene, "r0c1") == .Some(left + 68.0) && text_x(scene, "col1") == .Some(left + 68.0)
+    send(mut scene, mut grid, .Wheel { x: 100.0, y: 60.0, dy: 20.0, dx: 20.0 })
+    assert text_x(scene, "101") is .None
+    assert (text_x(scene, "102"), text_x(scene, "r1c0"), text_x(scene, "col0")) == before
+    assert text_x(scene, "r1c1") == .Some(left + 48.0) && text_x(scene, "col1") == .Some(left + 48.0)
+}
+
+test "the number of painted texts does not grow with numbers and frozen columns" {
+    let grid = datagrid.Grid.new(datagrid.Layout.new([30.0, 30.0, 30.0], 10000000, 20.0))
+    grid.numbers = .Some(1)
+    grid.frozen = 1
+    assert painted(open(grid)).len() == 3 + 5 * 4
+}
+
+test "presses find numbers, frozen cells and scrolled cells" {
+    let grid = frozen()
+    let left = grid.numbers_w().to_f32()
+    let scene = open(grid)
+    send(mut scene, mut grid, .Wheel { x: 100.0, y: 60.0, dy: 0.0, dx: 60.0 })
+    send(mut scene, mut grid, .Down { x: left + 10.0, y: 28.0 + 25.0 })
+    send(mut scene, mut grid, .Up { x: left + 10.0, y: 28.0 + 25.0 })
+    assert grid.cursor == at(1, 0) && !grid.whole_rows
+    send(mut scene, mut grid, .Down { x: left + 65.0, y: 28.0 + 45.0 })
+    send(mut scene, mut grid, .Up { x: left + 65.0, y: 28.0 + 45.0 })
+    assert grid.cursor == at(2, 2)
+    send(mut scene, mut grid, .Down { x: 5.0, y: 28.0 + 25.0 })
+    send(mut scene, mut grid, .Move { x: 5.0, y: 28.0 + 65.0 })
+    send(mut scene, mut grid, .Up { x: 5.0, y: 28.0 + 65.0 })
+    let (rows, cols) = grid.selection()
+    assert grid.whole_rows && rows == datagrid.Span { first: 1, end: 4 } && cols == datagrid.Span { first: 0, end: 3 }
+}
+
+test "the header finds frozen and scrolled columns" {
+    let grid = frozen()
+    grid.scroll.x = 60.0
+    let left = grid.numbers_w().to_f32()
+    assert pressed(grid, 5.0, false) == .None
+    assert pressed(grid, left + 10.0, false) == .Some(.Head { col: 0, add: false })
+    // The second column ends 10 points into the frozen one, so only the third is seen.
+    assert pressed(grid, left + 50.0, false) == .Some(.Head { col: 0, add: false })
+    assert pressed(grid, left + 70.0, false) == .Some(.Head { col: 2, add: false })
+    assert pressed(grid, left + 58.0, false) == .Some(.GrabEdge(0))
+    assert pressed(grid, left + 62.0, false) == .Some(.GrabEdge(0))
+}
+
+test "screen readers get the shown row number" {
+    let grid = frozen()
+    assert open(grid).a11y.speak(ui.key("grid").child("body")).contains("col0, row 101: r0c0")
 }

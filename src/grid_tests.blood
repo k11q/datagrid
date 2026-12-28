@@ -195,3 +195,86 @@ test "an empty grid has an empty selection" {
     let (rows, cols) = grid.selection()
     assert rows.is_empty() && cols.is_empty()
 }
+
+/// The same with row numbers from 1001 and the first column frozen. The view shows 200 points of the rest.
+priv fn frozen() -> (datagrid.Grid, datagrid.Size) {
+    let grid = sample()
+    grid.numbers = .Some(1001)
+    grid.frozen = 1
+    (grid, datagrid.Size { w: grid.numbers_w() + 100.0 + 200.0, h: 100.0 })
+}
+
+test "the row numbers are as wide as the largest" {
+    let grid = sample()
+    assert grid.numbers_w() == 0.0
+    grid.numbers = .Some(1)
+    let four = grid.numbers_w()
+    grid.numbers = .Some(9001)
+    // Whole points, or the lines beside it would be blurred.
+    assert grid.numbers_w() == std.f64.ceil(four + datagrid.CHAR_W)
+}
+
+test "rows are selected whole, by a press, a drag and with Shift" {
+    let (grid, view) = frozen()
+    grid.apply(.Scroll { dx: 20.0, dy: 0.0 }, view)
+    grid.apply(.PressRow { row: 1, extend: false }, view)
+    assert grid.whole_rows && grid.selection() == (span(1, 2), span(0, 3))
+    grid.apply(.Drag(point(5.0, 70.0)), view)
+    assert grid.selection() == (span(1, 4), span(0, 3))
+    grid.apply(.Drop, view)
+    grid.apply(.PressRow { row: 0, extend: true }, view)
+    grid.apply(.Drop, view)
+    assert grid.selection() == (span(0, 2), span(0, 3)) && grid.scroll == point(20.0, 0.0)
+    grid.apply(.ExtendBy(.Down), view)
+    grid.apply(.ExtendBy(.Down), view)
+    assert grid.selection() == (span(1, 3), span(0, 3))
+    grid.apply(.Move(.Down), view)
+    assert !grid.whole_rows && grid.selection() == (span(3, 4), span(0, 1))
+}
+
+test "a press on a cell ends the selection of rows" {
+    let (grid, view) = frozen()
+    grid.apply(.PressRow { row: 1, extend: false }, view)
+    grid.apply(.Select(at(2, 1)), view)
+    assert !grid.whole_rows && grid.selection() == (span(2, 3), span(1, 2))
+    grid.apply(.PressRow { row: 1, extend: false }, view)
+    grid.apply(.Extend(at(2, 1)), view)
+    assert !grid.whole_rows && grid.selection().0 == span(1, 3)
+}
+
+test "frozen columns take room from the others" {
+    let (grid, view) = frozen()
+    // 250 points of columns in 200.
+    grid.apply(.Scroll { dx: 1000.0, dy: 0.0 }, view)
+    assert grid.scroll.x == 50.0
+    let .Some(thumb) = grid.thumb(.X, view) else { assert false; return }
+    assert thumb == datagrid.Thumb { at: 40.0, len: 160.0 }
+    grid.apply(.Select(at(0, 0)), view)
+    assert grid.scroll.x == 50.0
+    grid.apply(.Select(at(0, 1)), view)
+    assert grid.scroll.x == 0.0
+    grid.apply(.Select(at(0, 2)), view)
+    assert grid.scroll.x == 50.0
+}
+
+test "the edges of frozen and other columns follow the pointer" {
+    let (grid, view) = frozen()
+    grid.apply(.Scroll { dx: 50.0, dy: 0.0 }, view)
+    grid.apply(.GrabEdge(0), view)
+    grid.apply(.Drag(point(grid.numbers_w() + 80.0, 0.0)), view)
+    assert grid.layout.col_w(0) == 80.0
+    grid.apply(.GrabEdge(1), view)
+    let x = grid.numbers_w() + grid.layout.col_x(2) - grid.scroll.x
+    grid.apply(.Drag(point(x + 10.0, 0.0)), view)
+    assert grid.layout.col_w(1) == 60.0
+}
+
+test "columns are not frozen when no room would be left" {
+    let (grid, view) = frozen()
+    grid.frozen = 3
+    grid.apply(.Scroll { dx: 1000.0, dy: 0.0 }, view)
+    assert grid.scroll.x == 50.0
+    grid.frozen = 99
+    grid.apply(.Scroll { dx: 0.0, dy: 0.0 }, view)
+    assert grid.scroll.x == 50.0
+}
