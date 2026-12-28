@@ -15,6 +15,7 @@ priv fn draw(g: datagrid.Grid, mut v: ui.View<datagrid.Action>) {
     datagrid.view(mut v, "grid", g, SIZE, ui.Theme.dark(),
         { col => "col${col}" },
         { cell => look(cell) },
+        .None, { mut _, _, _ => },
         { move action => action })
 }
 
@@ -424,7 +425,7 @@ test "screen readers get the shown row number" {
 /// What an event on the rows does. The grid is at 300, 40 in the window.
 priv fn event(g: datagrid.Grid, move kind: ui.InputKind, x: f32, y: f32, mods: ui.Mods) -> Option<datagrid.Action> {
     let body = datagrid.body_size(SIZE)
-    datagrid.body_action(g, body, ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(300.0, 40.0, 200.0, 100.0), mods, time_ns: 0 })
+    datagrid.body_action(g, body, .None, ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(300.0, 40.0, 200.0, 100.0), mods, time_ns: 0 })
 }
 
 test "a right click and a Control-click ask for a menu, with the place in the window" {
@@ -496,7 +497,7 @@ test "a width that fits shows every text whole, within limits" {
     let scene = ui.Scene.open<datagrid.Action>(16, 600.0, 128.0)
     let shell = ui.Window.headless(.Dark)
     let _ = scene.step_with(grid, mut shell, ui.OutlineText {}, { g, mut v =>
-        datagrid.view(mut v, "grid", g, datagrid.Size { w: 600.0, h: 128.0 }, ui.Theme.dark(), { _ => "a" }, { _ => datagrid.CellLook { text: "a longer value" } }, { move action => action })
+        datagrid.view(mut v, "grid", g, datagrid.Size { w: 600.0, h: 128.0 }, ui.Theme.dark(), { _ => "a" }, { _ => datagrid.CellLook { text: "a longer value" } }, .None, { mut _, _, _ => }, { move action => action })
     })
     assert painted(scene) == ["a", "a longer value"]
     assert datagrid.fit_width([]) == datagrid.MIN_COL_W
@@ -515,4 +516,78 @@ test "the row under the pointer is told once, and not while dragging" {
     assert grid.hover == .None
     grid.apply(.Press { cell: at(1, 1), extend: false }, datagrid.body_size(SIZE))
     assert event(grid, .Move, 50.0, 30.0, ui.Mods {}) == .Some(.Drag(datagrid.Point { x: 50.0, y: 30.0 }))
+}
+
+/// The grid while the cell in the middle is edited in a field at least 80 wide.
+priv fn draw_editing(state: Log, mut v: ui.View<datagrid.Action>) {
+    datagrid.view(mut v, "grid", state.grid, SIZE, ui.Theme.dark(), { col => "col${col}" }, { cell => look(cell) },
+        .Some(EDIT), { mut v, w, h =>
+            v.field("field", "Cell", "abc", ui.FieldSpec { w: .Fixed(w), h: .Fixed(h) }, { move text => .Type("field: ${text}") })
+        }, { move action => action })
+}
+
+const EDIT: datagrid.Edit = datagrid.Edit { cell: datagrid.Cell { row: 1, col: 1 }, min_w: 80.0 }
+
+priv fn editing(grid: datagrid.Grid) -> ui.Scene<datagrid.Action> {
+    let scene = ui.Scene.open<datagrid.Action>(32, 200.0, 128.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(Log { grid: grid.clone() }, mut shell, ui.OutlineText {}, draw_editing)
+    scene
+}
+
+priv fn editor_rect(grid: datagrid.Grid) -> Option<ui.Rect> { editing(grid).rect_of(datagrid.editor_id(ui.key("grid"))) }
+
+test "the editor covers its cell, and is wider if the cell is narrow" {
+    let grid = sample()
+    assert editor_rect(grid) == .Some(ui.Rect.new(100.0, 28.0 + 20.0, 80.0, 20.0))
+    // It moves with the rows, also over the top edge, where the body cuts it off.
+    grid.scroll = datagrid.Point { x: 10.0, y: 30.0 }
+    assert editor_rect(grid) == .Some(ui.Rect.new(90.0, 28.0 - 10.0, 80.0, 20.0))
+    grid.scroll = datagrid.Point { x: 110.0, y: 0.0 }
+    assert editor_rect(grid) == .Some(ui.Rect.new(-10.0, 28.0 + 20.0, 80.0, 20.0))
+}
+
+test "the editor grows to the left where the right has no room" {
+    let grid = datagrid.Grid.new(datagrid.Layout.new([140.0, 50.0, 200.0], 1000, 20.0))
+    assert editor_rect(grid) == .Some(ui.Rect.new(120.0, 48.0, 80.0, 20.0))
+}
+
+test "the editor stays right of the row numbers and frozen columns" {
+    let grid = frozen()
+    let left = grid.numbers_w().to_f32()
+    assert editor_rect(grid) == .Some(ui.Rect.new(left + 60.0, 48.0, 80.0, 20.0))
+    let clip = editing(grid).rect_of(ui.key("grid").child("body").child("edit").child("clip"))
+    assert clip == .Some(ui.Rect.new(left + 60.0, 28.0, 200.0 - left - 60.0, 100.0))
+}
+
+test "an editor that is scrolled away is out of sight, but still there" {
+    let grid = sample()
+    grid.scroll.y = 5000.0
+    assert editor_rect(grid) == .Some(ui.Rect.new(100.0, 28.0 - 20.0, 80.0, 20.0))
+    grid.scroll = datagrid.Point { x: 0.0, y: 0.0 }
+    grid.layout = datagrid.Layout.new([300.0, 50.0], 1000, 20.0)
+    assert editor_rect(grid) == .Some(ui.Rect.new(200.0, 48.0, 80.0, 20.0))
+    // The row is gone.
+    grid.layout = datagrid.Layout.new([300.0, 50.0], 1, 20.0)
+    assert editor_rect(grid) is .None
+}
+
+test "what is typed in the editor does not reach the grid" {
+    let state = Log { grid: sample() }
+    let scene = editing(state.grid)
+    let shell = ui.Window.headless(.Dark)
+    let field = datagrid.editor_id(ui.key("grid")).child("field")
+    for input in [ui.Input.Focus { id: field }, .Commit { text: "x" }, .Key { key: .Down }, .Key { key: .Backspace }, .Down { x: 130.0, y: 60.0 }, .Up { x: 130.0, y: 60.0 }] {
+        scene.input_with(mut state, input, draw_editing, on_log)
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw_editing)
+    }
+    assert !state.seen.is_empty()
+    for action in state.seen { assert action is .Type(text) && text.starts_with("field: ") }
+}
+
+test "a press beside the text of the editor does nothing" {
+    let grid = sample()
+    let press = ui.InputEvent { kind: .Down { button: .Right, clicks: 1 }, x: 105.0, y: 25.0, rect: ui.Rect.new(0.0, 28.0, 200.0, 100.0), mods: ui.Mods {}, time_ns: 0 }
+    assert datagrid.body_action(grid, datagrid.body_size(SIZE), .Some(EDIT), press) == .None
+    assert datagrid.body_action(grid, datagrid.body_size(SIZE), .None, press) is .Some(_)
 }

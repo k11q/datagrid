@@ -39,7 +39,16 @@ pub struct CellLook {
     pub right: bool = false
 }
 
-/// Draws `g` at a fixed `size`. `title` and `look` are called only for what is visible.
+/// The cell that is edited in its place, and the least width of its editor.
+@derive(Copy) pub struct Edit { pub cell: Cell, pub min_w: f64 = 0.0 }
+
+/// The parts of a grid drawn with `key` that can have the keyboard, for `ui.Cmds.focus`: what the app draws in
+/// `editor` is a child of `editor_id`.
+pub fn body_id(grid: ui.Id) -> ui.Id { grid.child("body") }
+pub fn editor_id(grid: ui.Id) -> ui.Id { body_id(grid).child("edit").child("clip").child("down").child("across").child("editor") }
+
+/// Draws `g` at a fixed `size`. `title` and `look` are called only for what is visible. `editor` draws the
+/// editor of the cell in `edit`, at the width and height it gets.
 pub fn view<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -48,6 +57,8 @@ pub fn view<Msg>(
     theme: ui.Theme,
     title: |u64| -> str,
     look: |Cell| -> CellLook,
+    edit: Option<Edit>,
+    editor: |mut ui.View<Msg>, f32, f32| -> (),
     send: |move Action| -> Msg,
 ) {
     let body = body_size(size)
@@ -68,23 +79,26 @@ pub fn view<Msg>(
         }
         v.on_input { move e => reply(head_action(g, body, e)) { move action => send(move action) } }
 
-        v.row("body", ui.Box { h: .Fixed(body.h.to_f32()), style: body_style }) { mut v =>
-            if fixed.w > 0.0 { v.stack("fixed", fixed.box(body.h, clip)) { mut v => paint_rows(mut v, g, fixed, rows, body.h, theme, look) } }
-            v.stack("moving", moving.box(body.h, clip)) { mut v =>
-                paint_rows(mut v, g, moving, rows, body.h, theme, look)
-                let inset = THUMB_W + THUMB_MARGIN
-                if g.thumb(.Y, body) is .Some(thumb) {
-                    paint_thumb(mut v, Point { x: moving.w - inset, y: thumb.at }, Size { w: THUMB_W, h: thumb.len }, theme)
-                }
-                if g.thumb(.X, body) is .Some(thumb) {
-                    paint_thumb(mut v, Point { x: thumb.at, y: body.h - inset }, Size { w: thumb.len, h: THUMB_W }, theme)
+        v.stack("body", ui.Box { h: .Fixed(body.h.to_f32()), style: body_style }) { mut v =>
+            v.row("cells", ui.Box { h: .Fixed(body.h.to_f32()) }) { mut v =>
+                if fixed.w > 0.0 { v.stack("fixed", fixed.box(body.h, clip)) { mut v => paint_rows(mut v, g, fixed, rows, body.h, theme, look) } }
+                v.stack("moving", moving.box(body.h, clip)) { mut v =>
+                    paint_rows(mut v, g, moving, rows, body.h, theme, look)
+                    let inset = THUMB_W + THUMB_MARGIN
+                    if g.thumb(.Y, body) is .Some(thumb) {
+                        paint_thumb(mut v, Point { x: moving.w - inset, y: thumb.at }, Size { w: THUMB_W, h: thumb.len }, theme)
+                    }
+                    if g.thumb(.X, body) is .Some(thumb) {
+                        paint_thumb(mut v, Point { x: thumb.at, y: body.h - inset }, Size { w: thumb.len, h: THUMB_W }, theme)
+                    }
                 }
             }
+            if edit is .Some(e) && g.has(e.cell) { place_editor(mut v, g, e, body, theme, editor) }
         }
         if g.has(g.cursor) {
             v.describe(0, "${title(g.cursor.col)}, row ${(g.numbers ?? 1) + g.cursor.row}: ${look(g.cursor).text}")
         }
-        v.on_input { move e => reply(body_action(g, body, e)) { move action => send(move action) } }
+        v.on_input { move e => reply(body_action(g, body, edit, e)) { move action => send(move action) } }
     }
 }
 
@@ -139,6 +153,40 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h:
     }
 }
 
+/// Where the columns begin that the edited one scrolls with, and the place of the editor from there.
+priv fn Grid.editor_area(g: Grid, edit: Edit, body: Size) -> (f32, ui.Rect) {
+    let Cell { row, col } = edit.cell
+    let panes = g.panes(body)
+    let left = if col < panes.fixed { panes.numbers } else { panes.left }
+    let room = body.w - left
+    let cell_w = g.layout.col_w(col)
+    let w = std.f64.max(cell_w, std.f64.min(edit.min_w, room))
+    let x = g.layout.col_x(col) - if col < panes.fixed { 0.0 } else { g.scroll.x + panes.left - panes.numbers }
+    // Without room at the right it begins further left, but still covers its cell.
+    if x >= 0.0 && x < room { x = std.f64.min(x, std.f64.max(std.f64.max(room - w, x + cell_w - w), 0.0)) }
+    let h = g.layout.row_h()
+    let y = std.f64.clamp(g.layout.row_y(row) - g.scroll.y, -h, body.h)
+    (left.to_f32(), ui.Rect.new(std.f64.clamp(x, -w, std.f64.max(room, 0.0)).to_f32(), y.to_f32(), w.to_f32(), h.to_f32()))
+}
+
+/// Draws the editor also when its cell is scrolled away, or it would lose the keyboard.
+priv fn place_editor<Msg>(mut v: ui.View<Msg>, g: Grid, edit: Edit, body: Size, theme: ui.Theme, editor: |mut ui.View<Msg>, f32, f32| -> ()) {
+    let (left, area) = g.editor_area(edit, body)
+    let clip = v.style(ui.Style { clip_children: true })
+    let look = v.style(ui.Style { bg: .Some(theme.bg), border_w: RING_W, border: .Some(theme.accent), pad: ui.Insets.all(RING_W), clip_children: true })
+    // A box cannot begin before its parent, but it can stick out there if it is aligned to the end.
+    let (right, bottom) = (area.x + area.w, area.y + area.h)
+    v.row("edit", ui.Box { h: .Fixed(body.h.to_f32()), pad: ui.Insets { left } }) { mut v =>
+        v.stack("clip", ui.Box { w: .Fixed(body.w.to_f32() - left), h: .Fixed(body.h.to_f32()), style: clip }) { mut v =>
+            v.row("down", ui.Box { w: .Fixed(right), h: .Fixed(bottom), align: .End }) { mut v =>
+                v.col("across", ui.Box { w: .Fixed(right), h: .Fixed(area.h), align: .End }) { mut v =>
+                    v.stack("editor", ui.Box { w: .Fixed(area.w), h: .Fixed(area.h), style: look }) { mut v => editor(mut v, area.w - 2.0 * RING_W, area.h - 2.0 * RING_W) }
+                }
+            }
+        }
+    }
+}
+
 /// A faint line at the right of each column, and a clearer one where the frozen ones end.
 priv fn paint_columns<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, h: f64, theme: ui.Theme) {
     let faint = theme.border.scale_alpha(0.5)
@@ -184,9 +232,13 @@ priv fn Grid.edge_at(g: Grid, x: f64, body: Size) -> Option<u64> {
     if g.layout.edge_near(x - panes.numbers + g.scroll.x, GRAB_REACH) is .Some(col) && col >= panes.fixed { .Some(col) } else { .None }
 }
 
-fn body_action(g: Grid, body: Size, e: ui.InputEvent) -> Option<Action> {
+fn body_action(g: Grid, body: Size, edit: Option<Edit>, e: ui.InputEvent) -> Option<Action> {
     let at = Point { x: e.x.to_f64(), y: e.y.to_f64() }
     let plain = e.mods == ui.Mods {}
+    if e.kind is .Down { .. } && edit is .Some(edit) && g.has(edit.cell) {
+        let (left, area) = g.editor_area(edit, body)
+        if area.contains(e.x - left, e.y) { return .None }
+    }
     match e.kind {
         .Down { .. } if asks_menu(e) => if g.target_at(at, body) is .Some(on) { .Some(menu(on, e)) } else { .None }
         .Down { button: .Left, clicks } => press_action(g, body, at, clicks, e.mods.shift)
