@@ -605,3 +605,20 @@ test "ten million rows allocate no more than fifty" {
 test "keys with Control are left to the app" {
     assert datagrid.step_for(.Up, ui.Mods { cmd: true, ctrl: true }) is .None && datagrid.step_for(.Tab, ui.Mods { ctrl: true }) is .None
 }
+
+test "a title has a symbol at its right, also when the column begins before the edge" {
+    let g = sample()
+    g.scroll.x = 80.0
+    let icons = [datagrid.HeadIcon { col: 0, symbol: "chevron.up" }, datagrid.HeadIcon { col: 1, symbol: "chevron.down" }]
+    let scene = ui.Scene.open<datagrid.Action>(16, 200.0, 128.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(g, mut shell, ui.OutlineText {}) { g, mut v =>
+        datagrid.view(mut v, "grid", g, SIZE, ui.Theme.dark(), { _ => "a long title" }, { cell => look(cell) }, .None, { mut _, _, _ => }, { move action => action }, icons)
+    }
+    assert scene.slab.v.decl.icons.len() == 2
+    let head = ui.key("grid").child("head").child("moving")
+    let (.Some(first), .Some(last)) = (scene.rect_of(head.child("icon 0").child("symbol")), scene.rect_of(head.child("icon 1").child("symbol"))) else { assert false; return }
+    assert first.x == 0.0 && last.x == 50.0
+    // The title leaves room for it.
+    assert painted(scene)[1] == "a…" && painted(scene)[2] == "a long title"
+}

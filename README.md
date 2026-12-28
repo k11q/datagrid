@@ -15,7 +15,7 @@ Add this to `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "datagrid", source: .Git { url: "https://github.com/k11q/datagrid.git", tag: "v0.5.1" }, allow_ffi: true }
+    Dep { name: "datagrid", source: .Git { url: "https://github.com/k11q/datagrid.git", tag: "v0.6.0" }, allow_ffi: true }
     Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
 ]
 ```
@@ -42,6 +42,7 @@ grid.apply(action, datagrid.body_size(size))
 ```
 
 `CellLook` has the text of a cell, and if you want its colour, its background, and whether it stands at the right.
+After the last argument, `[datagrid.HeadIcon { col: 0, symbol: "chevron.up" }]` puts macOS symbols into the titles of columns.
 Columns are frozen only while there is room for others beside them.
 
 Always give an action to `Grid.apply` first. These also ask your app for something:

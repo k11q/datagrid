@@ -17,6 +17,11 @@ const TRACK_W: f64 = 14.0
 /// How close to a column edge the pointer must be to drag it.
 const GRAB_REACH: f64 = 4.0
 
+const HEAD_ICON: f32 = 12.0
+
+/// One of macOS's own symbols, such as `chevron.up`, in the title of a column.
+pub struct HeadIcon { pub col: u64, pub symbol: str }
+
 /// The widest that `fit_width` makes a column.
 pub const MAX_FIT_W: f64 = 480.0
 
@@ -48,7 +53,7 @@ pub fn body_id(grid: ui.Id) -> ui.Id { grid.child("body") }
 pub fn editor_id(grid: ui.Id) -> ui.Id { body_id(grid).child("edit").child("clip").child("down").child("across").child("editor") }
 
 /// Draws `g` at a fixed `size`. `title` and `look` are called only for what is visible. `editor` draws the
-/// editor of the cell in `edit`, at the width and height it gets.
+/// editor of the cell in `edit`, at the width and height it gets. `icons` stand at the right end of their titles.
 pub fn view<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -60,6 +65,7 @@ pub fn view<Msg>(
     edit: Option<Edit>,
     editor: |mut ui.View<Msg>, f32, f32| -> (),
     send: |move Action| -> Msg,
+    icons: [HeadIcon] = [],
 ) {
     let body = body_size(size)
     let rows = g.layout.visible_rows(g.scroll.y, body.h)
@@ -74,8 +80,8 @@ pub fn view<Msg>(
     // Two groups side by side, so that what is scrolled sideways cannot cover what stays.
     v.col(key, ui.Box { w: .Fixed(size.w.to_f32()), h: .Fixed(size.h.to_f32()) }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(HEADER_H.to_f32()), style: head_style }) { mut v =>
-            if fixed.w > 0.0 { v.stack("fixed", fixed.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, fixed, theme, title) } }
-            v.stack("moving", moving.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, moving, theme, title) }
+            if fixed.w > 0.0 { v.stack("fixed", fixed.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, fixed, theme, title, icons) } }
+            v.stack("moving", moving.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, moving, theme, title, icons) }
         }
         v.on_input { move e => reply(head_action(g, body, e)) { move action => send(move action) } }
 
@@ -113,10 +119,24 @@ priv fn Pane.cell_rect(p: Pane, g: Grid, col: u64, y: f64, h: f64) -> ui.Rect {
     ui.Rect.new((g.layout.col_x(col) - p.x).to_f32(), y.to_f32(), g.layout.col_w(col).to_f32(), h.to_f32())
 }
 
-priv fn paint_head<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, theme: ui.Theme, title: |u64| -> str) {
-    for col in pane.cols.first..pane.cols.end { paint_title(mut v, title(col), pane.cell_rect(g, col, 0.0, HEADER_H), theme) }
+priv fn paint_head<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, theme: ui.Theme, title: |u64| -> str, icons: [HeadIcon]) {
+    for col in pane.cols.first..pane.cols.end {
+        let area = pane.cell_rect(g, col, 0.0, HEADER_H)
+        let taken = if [i.col for i in icons].contains(col) { HEAD_ICON } else { 0.0 }
+        paint_title(mut v, title(col), ui.Rect.new(area.x, area.y, area.w - taken, area.h), theme)
+    }
     paint_columns(mut v, g, pane, HEADER_H, theme)
     paint_line(mut v, ui.Rect.new(0.0, HEADER_H.to_f32() - 1.0, pane.w.to_f32(), 1.0), theme.border)
+    // Nothing can be painted after a child.
+    for icon in icons {
+        if !pane.cols.contains(icon.col) { continue }
+        let area = pane.cell_rect(g, icon.col, 0.0, HEADER_H)
+        // Aligned to the end, because the column can begin before the pane.
+        v.row("icon ${icon.col}", ui.Box { w: .Fixed(area.x + area.w), h: .Fixed(area.h), align: .Center, justify: .End, pad: ui.Insets { right: CELL_PAD.to_f32() } }) { mut v =>
+            v.icon("symbol", icon.symbol, ui.Size { w: HEAD_ICON, h: HEAD_ICON }, ui.IconSpec { pt_size: 9.0, tint: .Color { color: theme.text } })
+            v.decorative()
+        }
+    }
 }
 
 priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h: f64, theme: ui.Theme, look: |Cell| -> CellLook) {
