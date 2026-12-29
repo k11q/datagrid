@@ -45,6 +45,9 @@ grid.apply(action, datagrid.body_size(size))
 Its `icon` is a macOS symbol at the right edge, such as `arrow.right`, that can be clicked. If a column has some, make it
 `datagrid.ICON_W` wider than `fit_width` says. Screen readers do not hear of it, so offer the same in another way too.
 After the last argument, `[datagrid.HeadIcon { col: 0, symbol: "chevron.up" }]` puts macOS symbols into the titles of columns.
+`grid.font` is the font of cells and row numbers. All its characters must have the same width. Give it to `fit_width` too, and
+make the rows high enough for it.
+
 Columns are frozen only while there is room for others beside them.
 
 Always give an action to `Grid.apply` first. These also ask your app for something:

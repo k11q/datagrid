@@ -490,6 +490,23 @@ test "a double-click on a column's edge asks to fit it" {
     assert datagrid.head_action(grid, datagrid.body_size(SIZE), press) == .Some(.Fit(0))
 }
 
+test "a larger font gets more room, and a title stays as it is" {
+    let texts = ["a longer value"]
+    let grid = sample()
+    grid.numbers = .Some(1)
+    let small = grid.numbers_w()
+    grid.font = ui.Font.sized(20.0, ui.FACE_MONO)
+    assert grid.numbers_w() > small && datagrid.fit_width(texts, grid.font) > datagrid.fit_width(texts)
+    grid.layout = datagrid.Layout.new([datagrid.fit_width(texts, grid.font)], 1, 40.0)
+    let scene = ui.Scene.open<datagrid.Action>(16, 600.0, 128.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(grid, mut shell, ui.OutlineText {}, { g, mut v =>
+        datagrid.view(mut v, "grid", g, datagrid.Size { w: 600.0, h: 128.0 }, ui.Theme.dark(), { _ => "a" }, { _ => datagrid.CellLook { text: "a longer value" } }, .None, { mut _, _, _ => }, { move action => action })
+    })
+    assert painted(scene) == ["a", "1", "a longer value"]
+    assert [t.size_pt for t in scene.slab.v.decl.paint_texts] == [13.0f32, 20.0, 20.0]
+}
+
 test "a width that fits shows every text whole, within limits" {
     let texts = ["id", "a longer value"]
     let width = datagrid.fit_width(texts)

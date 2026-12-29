@@ -3,7 +3,7 @@ namespace datagrid
 
 /// The shortest a scroll thumb gets, so it can still be grabbed.
 pub const MIN_THUMB: f64 = 24.0
-/// Room for one character of a cell.
+/// Room for one character of a cell in the usual font.
 pub const CHAR_W: f64 = 8.25
 /// Space on each side of a row number.
 const NUMBER_PAD: f64 = 10.0
@@ -25,6 +25,8 @@ pub struct Grid {
     pub frozen: u64 = 0
     /// The row under the pointer.
     pub hover: Option<u64> = .None
+    /// The font of cells and row numbers. All its characters must have the same width.
+    pub font: ui.Font = FONT
 }
 
 @derive(Copy, Eq, Show) pub enum Axis { X, Y }
@@ -198,7 +200,7 @@ pub fn Grid.resize_col(mut g: Grid, col: u64, w: f64, view: Size) {
 /// How much the row numbers take.
 pub fn Grid.numbers_w(g: Grid) -> f64 {
     let .Some(first) = g.numbers else { return 0.0 }
-    std.f64.ceil("${first + g.layout.rows().saturating_sub(1)}".len().to_f64() * CHAR_W + 2.0 * NUMBER_PAD)
+    std.f64.ceil("${first + g.layout.rows().saturating_sub(1)}".len().to_f64() * char_w(g.font) + 2.0 * NUMBER_PAD)
 }
 
 fn Grid.panes(g: Grid, view: Size) -> Panes {

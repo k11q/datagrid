@@ -4,6 +4,8 @@ namespace datagrid
 pub const HEADER_H: f64 = 28.0
 
 const FONT_PT: f32 = 13.0
+/// The font of a new grid.
+pub const FONT: ui.Font = ui.Font { size_pt: FONT_PT, face: ui.FACE_MONO }
 /// How strongly the accent colours selected cells.
 const TINT: f32 = 0.06
 /// How much of the text's colour is under the row that the pointer is on.
@@ -29,11 +31,13 @@ pub struct HeadIcon { pub col: u64, pub symbol: str }
 pub const MAX_FIT_W: f64 = 480.0
 
 /// The width at which a column shows all `texts` whole, within limits.
-pub fn fit_width(texts: [str]) -> f64 {
+pub fn fit_width(texts: [str], font: ui.Font = FONT) -> f64 {
     let most: u64 = 0
     for text in texts { most = std.num.max(most, std.text.str_width(text)) }
-    std.f64.clamp(std.f64.ceil(most.to_f64() * CHAR_W + 2.0 * CELL_PAD), MIN_COL_W, MAX_FIT_W)
+    std.f64.clamp(std.f64.ceil(most.to_f64() * char_w(font) + 2.0 * CELL_PAD), MIN_COL_W, MAX_FIT_W)
 }
+
+fn char_w(font: ui.Font) -> f64 { CHAR_W * (font.size_pt / FONT_PT).to_f64() }
 
 /// The part of a `size` grid that shows rows.
 pub fn body_size(size: Size) -> Size { Size { h: std.f64.max(size.h - HEADER_H, 0.0), ..size } }
@@ -151,7 +155,7 @@ priv fn paint_head<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, theme: ui.Them
 /// Paints the cells, and gives the symbols in them, because nothing can be painted after a child.
 priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h: f64, theme: ui.Theme, look: |Cell| -> CellLook) -> Vec<(Cell, str)> {
     let icons: Vec<(Cell, str)> = []
-    let advance = v.measure_text("0", font()).to_f64()
+    let advance = v.measure_text("0", g.font).to_f64()
     let (sel_rows, sel_cols) = g.selection()
     let tint = theme.accent.with_alpha(TINT)
     let size = g.layout.size()
@@ -166,7 +170,7 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h:
             let area = ui.Rect.new(0.0, y.to_f32(), pane.numbers.to_f32(), row_h.to_f32())
             let chosen = g.whole_rows && sel_rows.contains(row)
             if chosen { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
-            paint_value(mut v, "${first + row}", area, advance, if chosen { theme.text } else { theme.subtle }, true)
+            paint_value(mut v, "${first + row}", area, advance, if chosen { theme.text } else { theme.subtle }, true, g.font)
         }
         for col in pane.cols.first..pane.cols.end {
             let area = pane.cell_rect(g, col, y, row_h)
@@ -174,7 +178,7 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h:
             if fill is .Some(fill) { let _ = v.paint_rect(ui.PaintRect { at: area, fill }) }
             if sel_rows.contains(row) && sel_cols.contains(col) { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
             let taken = if icon == "" { 0.0 } else { ICON_W.to_f32() }
-            paint_value(mut v, text, ui.Rect.new(area.x, area.y, area.w - taken, area.h), advance, color ?? theme.text, right)
+            paint_value(mut v, text, ui.Rect.new(area.x, area.y, area.w - taken, area.h), advance, color ?? theme.text, right, g.font)
             if icon != "" { icons.push((Cell { row, col }, icon)) }
         }
         paint_line(mut v, ui.Rect.new(0.0, (y + row_h).to_f32() - 1.0, right, 1.0), theme.border)
@@ -387,7 +391,6 @@ pub fn cell_text(value: str, width: u64) -> str {
     ui.tokens.fit(line, width, .Right)
 }
 
-priv fn font() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MONO) }
 priv fn title_font() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MEDIUM) }
 
 priv fn paint_line<Msg>(mut v: ui.View<Msg>, at: ui.Rect, fill: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at, fill }) }
@@ -404,11 +407,11 @@ priv fn paint_title<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, theme: 
     paint_value(mut v, value, area, if count > 0.0 { width / count } else { 0.0 }, theme.muted, false, title_font())
 }
 
-priv fn paint_value<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, advance: f64, color: ui.Color, right: bool, font: ui.Font = font()) {
+priv fn paint_value<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, advance: f64, color: ui.Color, right: bool, font: ui.Font) {
     let room = std.f64.max(area.w.to_f64() - 2.0 * CELL_PAD, 0.0)
     if advance <= 0.0 { return }
     let shown = cell_text(value, std.f64.floor(room / advance).to_u64())
-    let line_h = FONT_PT * 1.4
+    let line_h = font.size_pt * 1.4
     let at = ui.Rect.new(area.x + CELL_PAD.to_f32(), area.y + (area.h - line_h) / 2.0, room.to_f32(), line_h)
     let _ = v.paint_text(shown, ui.PaintText { at, color, font: ui.Font { align: if right { .Right } else { .Left }, ..font } })
 }
