@@ -622,3 +622,63 @@ test "a title has a symbol at its right, also when the column begins before the 
     // The title leaves room for it.
     assert painted(scene)[1] == "a…" && painted(scene)[2] == "a long title"
 }
+
+/// The same grid with a symbol in each cell of the first two columns.
+priv fn draw_icons(g: datagrid.Grid, mut v: ui.View<datagrid.Action>) {
+    datagrid.view(mut v, "grid", g, SIZE, ui.Theme.dark(), { _ => "" }, { cell => datagrid.CellLook { right: true, icon: if cell.col < 2 { "arrow.right" } else { "" }, ..look(cell) } }, .None, { mut _, _, _ => }, { move action => action })
+}
+
+priv fn with_icons(g: datagrid.Grid) -> ui.Scene<datagrid.Action> {
+    let scene = ui.Scene.open<datagrid.Action>(16, 200.0, 128.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(g, mut shell, ui.OutlineText {}, draw_icons)
+    scene
+}
+
+priv fn symbol(scene: ui.Scene<datagrid.Action>, cell: str, pane: str) -> Option<ui.Rect> {
+    scene.rect_of(ui.key("grid").child("body").child("cells").child(pane).child("icon ${cell}").child("across").child("place").child("symbol"))
+}
+
+priv fn press(x: f32, y: f32, clicks: u32, mods: ui.Mods = ui.Mods {}) -> ui.InputEvent {
+    ui.InputEvent { kind: .Down { button: .Left, clicks }, x, y, rect: ui.Rect.new(0.0, 28.0, 200.0, 100.0), mods, time_ns: 0 }
+}
+
+/// What the app hears.
+priv fn told(g: datagrid.Grid, e: ui.InputEvent) -> Option<datagrid.Action> {
+    let body = datagrid.body_size(SIZE)
+    datagrid.icon_action(g, body, e, datagrid.body_action(g, body, .None, e)) { cell => datagrid.CellLook { text: "", icon: if cell.col < 2 { "arrow.right" } else { "" } } }
+}
+
+test "a cell has a symbol at its right, also when it begins before the edge" {
+    let g = sample()
+    g.scroll = datagrid.Point { x: 85.0, y: 10.0 }
+    let scene = with_icons(g)
+    assert symbol(scene, "0 0", "moving") == .Some(ui.Rect.new(-5.0, 28.0 - 10.0 + 4.0, 12.0, 12.0)) && symbol(scene, "1 1", "moving") == .Some(ui.Rect.new(45.0, 28.0 + 10.0 + 4.0, 12.0, 12.0))
+    assert symbol(scene, "0 2", "moving") is .None
+    let g = frozen()
+    let left = g.numbers_w().to_f32()
+    let scene = with_icons(g)
+    assert symbol(scene, "0 0", "fixed") == .Some(ui.Rect.new(left + 40.0, 28.0 + 4.0, 12.0, 12.0)) && symbol(scene, "1 1", "moving") == .Some(ui.Rect.new(left + 90.0, 28.0 + 20.0 + 4.0, 12.0, 12.0))
+}
+
+test "the text of a cell leaves room for its symbol" {
+    let texts = with_icons(sample()).slab.v.decl.paint_texts.clone()
+    // After the three titles, which are empty.
+    let ends = [t.x + t.w for t in texts if t.y < 20.0 && t.align == 2u8]
+    assert ends.contains(100.0 - 8.0 - 16.0) && ends.contains(150.0 - 8.0 - 16.0)
+}
+
+test "a click on the symbol of a cell tells the app, and selects the cell" {
+    let g = sample()
+    assert told(g, press(80.0, 25.0, 1)) == .Some(.Icon(at(1, 0))) && told(g, press(80.0, 25.0, 2)) == .Some(.Icon(at(1, 0)))
+    assert told(g, press(70.0, 25.0, 1)) == .Some(.Press { cell: at(1, 0), extend: false }) && told(g, press(70.0, 25.0, 2)) is .Some(.Open(_))
+    // Shift selects up to there, and Control asks for the menu.
+    assert told(g, press(80.0, 25.0, 1, ui.Mods { shift: true })) == .Some(.Press { cell: at(1, 0), extend: true }) && told(g, press(80.0, 25.0, 1, ui.Mods { ctrl: true })) is .Some(.Menu { .. })
+    g.scroll.x = 30.0
+    assert told(g, press(50.0, 25.0, 1)) == .Some(.Icon(at(1, 0))) && told(g, press(80.0, 25.0, 1)) is .Some(.Press { .. })
+    // A cell without one.
+    g.scroll.x = 150.0
+    assert told(g, press(180.0, 25.0, 1)) is .Some(.Press { .. })
+    g.apply(.Icon(at(1, 1)), datagrid.body_size(SIZE))
+    assert g.cursor == at(1, 1) && g.anchor == at(1, 1) && g.drag is .None && g.scroll.x == 150.0
+}

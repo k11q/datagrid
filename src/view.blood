@@ -19,6 +19,9 @@ const GRAB_REACH: f64 = 4.0
 
 const HEAD_ICON: f32 = 12.0
 
+/// How much wider a column must be than `fit_width` says, if its cells have a symbol.
+pub const ICON_W: f64 = 16.0
+
 /// One of macOS's own symbols, such as `chevron.up`, in the title of a column.
 pub struct HeadIcon { pub col: u64, pub symbol: str }
 
@@ -42,6 +45,8 @@ pub struct CellLook {
     pub fill: Option<ui.Color> = .None
     /// The text ends at the right edge, as numbers do.
     pub right: bool = false
+    /// One of macOS's own symbols, such as `arrow.right`, at the right edge. A click on it is an `Action.Icon`.
+    pub icon: str = ""
 }
 
 /// The cell that is edited in its place, and the least width of its editor.
@@ -87,9 +92,12 @@ pub fn view<Msg>(
 
         v.stack("body", ui.Box { h: .Fixed(body.h.to_f32()), style: body_style }) { mut v =>
             v.row("cells", ui.Box { h: .Fixed(body.h.to_f32()) }) { mut v =>
-                if fixed.w > 0.0 { v.stack("fixed", fixed.box(body.h, clip)) { mut v => paint_rows(mut v, g, fixed, rows, body.h, theme, look) } }
+                if fixed.w > 0.0 { v.stack("fixed", fixed.box(body.h, clip)) { mut v =>
+                    let symbols = paint_rows(mut v, g, fixed, rows, body.h, theme, look)
+                    place_icons(mut v, g, fixed, symbols, theme)
+                } }
                 v.stack("moving", moving.box(body.h, clip)) { mut v =>
-                    paint_rows(mut v, g, moving, rows, body.h, theme, look)
+                    let symbols = paint_rows(mut v, g, moving, rows, body.h, theme, look)
                     let inset = THUMB_W + THUMB_MARGIN
                     if g.thumb(.Y, body) is .Some(thumb) {
                         paint_thumb(mut v, Point { x: moving.w - inset, y: thumb.at }, Size { w: THUMB_W, h: thumb.len }, theme)
@@ -97,6 +105,7 @@ pub fn view<Msg>(
                     if g.thumb(.X, body) is .Some(thumb) {
                         paint_thumb(mut v, Point { x: thumb.at, y: body.h - inset }, Size { w: thumb.len, h: THUMB_W }, theme)
                     }
+                    place_icons(mut v, g, moving, symbols, theme)
                 }
             }
             if edit is .Some(e) && g.has(e.cell) { place_editor(mut v, g, e, body, theme, editor) }
@@ -104,7 +113,7 @@ pub fn view<Msg>(
         if g.has(g.cursor) {
             v.describe(0, "${title(g.cursor.col)}, row ${(g.numbers ?? 1) + g.cursor.row}: ${look(g.cursor).text}")
         }
-        v.on_input { move e => reply(body_action(g, body, edit, e)) { move action => send(move action) } }
+        v.on_input { move e => reply(icon_action(g, body, e, body_action(g, body, edit, e), look)) { move action => send(move action) } }
     }
 }
 
@@ -139,7 +148,9 @@ priv fn paint_head<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, theme: ui.Them
     }
 }
 
-priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h: f64, theme: ui.Theme, look: |Cell| -> CellLook) {
+/// Paints the cells, and gives the symbols in them, because nothing can be painted after a child.
+priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h: f64, theme: ui.Theme, look: |Cell| -> CellLook) -> Vec<(Cell, str)> {
+    let icons: Vec<(Cell, str)> = []
     let advance = v.measure_text("0", font()).to_f64()
     let (sel_rows, sel_cols) = g.selection()
     let tint = theme.accent.with_alpha(TINT)
@@ -159,10 +170,12 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h:
         }
         for col in pane.cols.first..pane.cols.end {
             let area = pane.cell_rect(g, col, y, row_h)
-            let CellLook { text, color, fill, right } = look(Cell { row, col })
+            let CellLook { text, color, fill, right, icon } = look(Cell { row, col })
             if fill is .Some(fill) { let _ = v.paint_rect(ui.PaintRect { at: area, fill }) }
             if sel_rows.contains(row) && sel_cols.contains(col) { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
-            paint_value(mut v, text, area, advance, color ?? theme.text, right)
+            let taken = if icon == "" { 0.0 } else { ICON_W.to_f32() }
+            paint_value(mut v, text, ui.Rect.new(area.x, area.y, area.w - taken, area.h), advance, color ?? theme.text, right)
+            if icon != "" { icons.push((Cell { row, col }, icon)) }
         }
         paint_line(mut v, ui.Rect.new(0.0, (y + row_h).to_f32() - 1.0, right, 1.0), theme.border)
     }
@@ -170,6 +183,22 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h:
     if rows.contains(g.cursor.row) && pane.cols.contains(g.cursor.col) {
         let at = pane.cell_rect(g, g.cursor.col, g.layout.row_y(g.cursor.row) - g.scroll.y, row_h)
         let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), border_w: RING_W, border_color: theme.accent })
+    }
+    icons
+}
+
+priv fn place_icons<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, icons: [(Cell, str)], theme: ui.Theme) {
+    for (cell, symbol) in icons {
+        let area = pane.cell_rect(g, cell.col, g.layout.row_y(cell.row) - g.scroll.y, g.layout.row_h())
+        // As in `place_editor`, because the symbol can begin before the pane.
+        v.row("icon ${cell.row} ${cell.col}", ui.Box { w: .Fixed(area.x + area.w), h: .Fixed(area.y + area.h), align: .End }) { mut v =>
+            v.col("across", ui.Box { w: .Fixed(area.x + area.w), h: .Fixed(area.h), align: .End }) { mut v =>
+                v.row("place", ui.Box { w: .Fixed(HEAD_ICON + CELL_PAD.to_f32()), h: .Fixed(area.h), align: .Center }) { mut v =>
+                    v.icon("symbol", symbol, ui.Size { w: HEAD_ICON, h: HEAD_ICON }, ui.IconSpec { pt_size: 10.0, tint: .Color { color: theme.muted } })
+                    v.decorative()
+                }
+            }
+        }
     }
 }
 
@@ -304,6 +333,15 @@ priv fn press_action(g: Grid, body: Size, at: Point, clicks: u32, extend: bool) 
         .Row(row) => .Some(.PressRow { row, extend })
         .Head(_) => .None
     }
+}
+
+/// A press on the symbol of a cell is for the app, also the second one of a double-click.
+fn icon_action(g: Grid, body: Size, e: ui.InputEvent, move action: Option<Action>, look: |Cell| -> CellLook) -> Option<Action> {
+    if !(action is .Some(.Press { extend: false, .. } | .Open(_))) || !(e.kind is .Down { .. }) { return action }
+    let at = Point { x: e.x.to_f64(), y: e.y.to_f64() }
+    let .Some(.Cell(cell)) = g.target_at(at, body) else { return action }
+    if g.content(at, body).x < g.layout.col_x(cell.col + 1) - ICON_W - CELL_PAD || look(cell).icon == "" { return action }
+    .Some(.Icon(cell))
 }
 
 /// Scrolling and dragging work the same over the header and the rows.

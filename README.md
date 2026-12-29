@@ -42,6 +42,8 @@ grid.apply(action, datagrid.body_size(size))
 ```
 
 `CellLook` has the text of a cell, and if you want its colour, its background, and whether it stands at the right.
+Its `icon` is a macOS symbol at the right edge, such as `arrow.right`, that can be clicked. If a column has some, make it
+`datagrid.ICON_W` wider than `fit_width` says. Screen readers do not hear of it, so offer the same in another way too.
 After the last argument, `[datagrid.HeadIcon { col: 0, symbol: "chevron.up" }]` puts macOS symbols into the titles of columns.
 Columns are frozen only while there is room for others beside them.
 
@@ -50,6 +52,7 @@ Always give an action to `Grid.apply` first. These also ask your app for somethi
 | Action | When | What the app can do |
 |---|---|---|
 | `Open(cell)` | Double-click, Return | Show or edit the cell |
+| `Icon(cell)` | Click on the symbol in a cell | Whatever the symbol means |
 | `Type(text)` | Typing, also Space | Edit the cell at `Grid.cursor`, starting with this text |
 | `Delete` | Backspace, Delete | Empty the cells or delete the rows |
 | `Copy` | Command-C | Copy the selection |

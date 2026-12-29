@@ -66,6 +66,8 @@ pub enum Action {
     PressRow { row: u64, extend: bool }
     /// Return or a double-click on a cell. The grid only selects it; the app can show or edit it.
     Open(Cell)
+    /// A click on the symbol in a cell. The grid only selects the cell.
+    Icon(Cell)
     Move(Step)
     /// Selects everything from the anchor to this cell. For the app.
     Extend(Cell)
@@ -124,6 +126,10 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
         .Press { cell, extend } => {
             g.pick(cell, extend)
             g.drag = .Some(.Cells)
+        }
+        .Icon(cell) => {
+            g.pick(cell, false)
+            g.drag = .None
         }
         .PressRow { row, extend } => {
             g.pick(Cell { row, ..g.cursor }, extend)
