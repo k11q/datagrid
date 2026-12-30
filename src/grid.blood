@@ -33,6 +33,8 @@ pub struct Grid {
     pub hover: Option<u64> = .None
     /// The font of cells and row numbers. All its characters must have the same width.
     pub font: ui.Font = FONT
+    /// How many lines a long text can have in its cell. The rows must be high enough, see `line_h`.
+    pub lines: u64 = 1
 }
 
 /// Cells that were selected together.
@@ -131,6 +133,8 @@ pub enum Target {
     Row(u64)
     /// The name of a column.
     Head(u64)
+    /// The empty space around the rows.
+    Blank
 }
 
 /// Where a scroll thumb sits along its track.
@@ -170,7 +174,7 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
             match on {
                 .Cell(cell) => if !g.is_selected(cell) { g.pick(cell, false) }
                 .Row(row) => if !g.is_row_selected(row) { g.pick(Cell { row, ..g.cursor }, false); g.whole_rows = true }
-                .Head(_) => ()
+                .Head(_) | .Blank => ()
             }
         }
         .Move(step) => {

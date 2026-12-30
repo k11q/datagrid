@@ -3,9 +3,9 @@
 A data grid for [Blood](https://blood-lang.org)'s `ui` package. It draws only the visible cells, so
 ten million rows cost the same as ten.
 
-It has a fixed header, row numbers, frozen and resizable columns, draggable scrollbars, a selection of cells
-or whole rows with macOS keyboard shortcuts, a place for an editor in a cell, and describes the current cell
-to screen readers. Rows share one height.
+It has a fixed header, row numbers, frozen and resizable columns that can be dragged to another place,
+draggable scrollbars, a selection of several blocks of cells or whole rows with macOS keyboard shortcuts, text
+that wraps, a place for an editor in a cell, and describes the current cell to screen readers. Rows share one height.
 
 Early development: the API will change. Tested on macOS with Blood 0.0.25.
 
@@ -15,7 +15,7 @@ Add this to `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "datagrid", source: .Git { url: "https://github.com/k11q/datagrid.git", tag: "v0.8.0" }, allow_ffi: true }
+    Dep { name: "datagrid", source: .Git { url: "https://github.com/k11q/datagrid.git", tag: "v0.9.0" }, allow_ffi: true }
     Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
 ]
 ```
@@ -48,6 +48,9 @@ After the last argument, `[datagrid.HeadIcon { col: 0, symbol: "chevron.up" }]` 
 `grid.font` is the font of cells and row numbers. All its characters must have the same width. Give it to `fit_width` too, and
 make the rows high enough for it.
 
+For long text that wraps, set `grid.lines` to the most lines that a cell shows, and make each row
+`(lines - 1) * datagrid.line_h(grid.font)` higher. All rows keep the same height, so scrolling stays fast.
+
 Columns are frozen only while there is room for others beside them.
 
 Always give an action to `Grid.apply` first. These also ask your app for something:
@@ -60,14 +63,18 @@ Always give an action to `Grid.apply` first. These also ask your app for somethi
 | `Delete` | Backspace, Delete | Empty the cells or delete the rows |
 | `Copy` | Command-C | Copy the selection |
 | `Head { col, add }` | Click on a name, with Option if `add` | Sort |
-| `Menu { on, x, y }` | Right click, Control-click | Open a menu at this place in the window |
+| `Menu { on, x, y }` | Right click, Control-click | Open a menu at this place in the window. `on` is `Blank` where there is no cell |
+| `MoveCol { col, to }` | Drag of a name, if `grid.movable` | Put column `col` where `to` says, in your data and in a new `Layout` |
 | `Fit(col)` | Double-click on a column's edge | `grid.resize_col(col, datagrid.fit_width(texts), view)` |
 
 ## Selection
 
-`Grid.selection` gives the selected rows and columns. If `Grid.whole_rows` is true, the user selected rows by
-their numbers, and the columns are all columns. The user selects with the mouse, Shift, or Command-A. To select
-from your app, use `Select(cell)` and then `Extend(cell)`.
+The user selects with the mouse, Shift, or Command-A. Command-click adds a cell or a row, or takes it away, and Shift
+or dragging changes the block that came last. Shift-Space selects whole rows, and Escape goes back to one cell.
+
+`Grid.bands` gives everything that is selected, from top to bottom: rows, and the columns selected in them. `is_selected`
+answers for one cell. `Grid.selection` is only the block that came last. If `Grid.whole_rows` is true, that one was selected by
+row numbers, and its columns are all columns. To select from your app, use `Select(cell)` and then `Extend(cell)`.
 
 Tab and Shift-Tab go to the next and previous cell, also into the next row. Home and End go to the first and last
 row, Command-Left and Command-Right to the ends of a row. While the mouse is dragged past an edge, the rows

@@ -42,6 +42,9 @@ pub fn fit_width(texts: [str], font: ui.Font = FONT) -> f64 {
     std.f64.clamp(std.f64.ceil(most.to_f64() * char_w(font) + 2.0 * CELL_PAD), MIN_COL_W, MAX_FIT_W)
 }
 
+/// How much height each line of text takes. A row with `lines` more of them needs that much more.
+pub fn line_h(font: ui.Font) -> f64 { (font.size_pt * 1.4).to_f64() }
+
 fn char_w(font: ui.Font) -> f64 { CHAR_W * (font.size_pt / FONT_PT).to_f64() }
 
 /// The part of a `size` grid that shows rows.
@@ -166,6 +169,8 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, bo
     let tint = theme.accent.with_alpha(TINT)
     let size = g.layout.size()
     let row_h = g.layout.row_h()
+    // What has one line stands beside the first line of the others.
+    let first_h = g.first_line_h().to_f32()
     let right = std.f64.min(size.w - pane.x, pane.w).to_f32()
     for row in rows.first..rows.end {
         let y = g.layout.row_y(row) - g.scroll.y
@@ -176,7 +181,7 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, bo
             let area = ui.Rect.new(0.0, y.to_f32(), pane.numbers.to_f32(), row_h.to_f32())
             let chosen = g.is_row_selected(row)
             if chosen { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
-            paint_value(mut v, "${first + row}", area, advance, if chosen { theme.text } else { theme.subtle }, true, g.font)
+            paint_value(mut v, "${first + row}", ui.Rect.new(area.x, area.y, area.w, first_h), advance, if chosen { theme.text } else { theme.subtle }, true, g.font)
         }
         for col in pane.cols.first..pane.cols.end {
             let area = pane.cell_rect(g, col, y, row_h)
@@ -184,7 +189,10 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, bo
             if fill is .Some(fill) { let _ = v.paint_rect(ui.PaintRect { at: area, fill }) }
             if g.is_selected(Cell { row, col }) { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
             let taken = if icon == "" { 0.0 } else { ICON_W.to_f32() }
-            paint_value(mut v, text, ui.Rect.new(area.x, area.y, area.w - taken, area.h), advance, color ?? theme.text, right, g.font)
+            let lines = wrapped(text, fitting(area.w - taken, advance), g.lines)
+            for i in 0..lines.len() {
+                paint_value(mut v, lines[i], ui.Rect.new(area.x, area.y + (i.to_f64() * line_h(g.font)).to_f32(), area.w - taken, first_h), advance, color ?? theme.text, right, g.font)
+            }
             if icon != "" { icons.push((Cell { row, col }, icon)) }
         }
         paint_line(mut v, ui.Rect.new(0.0, (y + row_h).to_f32() - 1.0, right, 1.0), theme.border)
@@ -208,7 +216,7 @@ priv fn paint_landing<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, body: Size,
 
 priv fn place_icons<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, icons: [(Cell, str)], theme: ui.Theme) {
     for (cell, symbol) in icons {
-        let area = pane.cell_rect(g, cell.col, g.layout.row_y(cell.row) - g.scroll.y, g.layout.row_h())
+        let area = pane.cell_rect(g, cell.col, g.layout.row_y(cell.row) - g.scroll.y, g.first_line_h())
         // As in `place_editor`, because the symbol can begin before the pane.
         v.row("icon ${cell.row} ${cell.col}", ui.Box { w: .Fixed(area.x + area.w), h: .Fixed(area.y + area.h), align: .End }) { mut v =>
             v.col("across", ui.Box { w: .Fixed(area.x + area.w), h: .Fixed(area.h), align: .End }) { mut v =>
@@ -309,7 +317,7 @@ fn body_action(g: Grid, body: Size, edit: Option<Edit>, e: ui.InputEvent) -> Opt
         if area.contains(e.x - left, e.y) { return .None }
     }
     match e.kind {
-        .Down { .. } if asks_menu(e) => if g.target_at(at, body) is .Some(on) { .Some(menu(on, e)) } else { .None }
+        .Down { .. } if asks_menu(e) => .Some(menu(g.target_at(at, body) ?? .Blank, e))
         .Down { button: .Left, clicks } => press_action(g, body, at, clicks, e.mods)
         .Move if g.drag is .None => {
             let row: Option<u64> = match g.target_at(at, body) { .Some(.Cell(Cell { row, .. }) | .Row(row)) => .Some(row), _ => .None }
@@ -355,7 +363,7 @@ priv fn press_action(g: Grid, body: Size, at: Point, clicks: u32, mods: ui.Mods)
         .Cell(_) if clicks == 2 && !extend => .Some(.Open(g.cursor))
         .Cell(cell) => .Some(.Press { cell, extend })
         .Row(row) => .Some(.PressRow { row, extend })
-        .Head(_) => .None
+        .Head(_) | .Blank => .None
     }
 }
 
@@ -412,6 +420,27 @@ pub fn cell_text(value: str, width: u64) -> str {
     ui.tokens.fit(line, width, .Right)
 }
 
+/// `value` in at most `lines` lines of `width` characters. The last one is shortened if there is more.
+fn wrapped(value: str, width: u64, lines: u64) -> Vec<str> {
+    if lines <= 1 || width == 0 { return [cell_text(value, width)] }
+    let text = value.replace_ascii_byte(9u8, 32u8)
+    let (out, at): (Vec<str>, u64) = ([], 0)
+    while at <= text.len() && out.len() < lines {
+        let start = at
+        let line = ui.tokens.next_wrapped_line(text, width, mut at)
+        if out.len() + 1 < lines || at > text.len() { out.push(cell_text(text[line.start..line.end].clone(), width)); continue }
+        let end = std.bytes.find_byte(text, start, text.len(), '\n')
+        out.push(cell_text("${text[start..end]}${if end < text.len() { "…" } else { "" }}", width))
+    }
+    out
+}
+
+/// How many characters fit between the edges of a cell.
+priv fn fitting(w: f32, advance: f64) -> u64 { if advance <= 0.0 { 0 } else { std.f64.floor(std.f64.max(w.to_f64() - 2.0 * CELL_PAD, 0.0) / advance).to_u64() } }
+
+/// The height of a row without its further lines.
+priv fn Grid.first_line_h(g: Grid) -> f64 { g.layout.row_h() - (std.num.max(g.lines, 1) - 1).to_f64() * line_h(g.font) }
+
 priv fn title_font() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MEDIUM) }
 
 priv fn paint_line<Msg>(mut v: ui.View<Msg>, at: ui.Rect, fill: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at, fill }) }
@@ -431,8 +460,8 @@ priv fn paint_title<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, theme: 
 priv fn paint_value<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, advance: f64, color: ui.Color, right: bool, font: ui.Font) {
     let room = std.f64.max(area.w.to_f64() - 2.0 * CELL_PAD, 0.0)
     if advance <= 0.0 { return }
-    let shown = cell_text(value, std.f64.floor(room / advance).to_u64())
-    let line_h = font.size_pt * 1.4
-    let at = ui.Rect.new(area.x + CELL_PAD.to_f32(), area.y + (area.h - line_h) / 2.0, room.to_f32(), line_h)
+    let shown = cell_text(value, fitting(area.w, advance))
+    let text_h = line_h(font).to_f32()
+    let at = ui.Rect.new(area.x + CELL_PAD.to_f32(), area.y + (area.h - text_h) / 2.0, room.to_f32(), text_h)
     let _ = v.paint_text(shown, ui.PaintText { at, color, font: ui.Font { align: if right { .Right } else { .Left }, ..font } })
 }
