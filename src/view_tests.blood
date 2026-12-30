@@ -460,6 +460,12 @@ test "a right click and a Control-click ask for a menu, with the place in the wi
     assert event(empty, .Down { button: .Right, clicks: 1 }, 5.0, 5.0, none) is .Some(.Menu { on: .Blank, .. })
 }
 
+test "a double-click below the rows says so, and one beside them does nothing" {
+    let (short, none) = (datagrid.Grid.new(datagrid.Layout.new([100.0], 2, 20.0)), ui.Mods {})
+    assert event(short, .Down { button: .Left, clicks: 2 }, 10.0, 45.0, none) is .Some(.Below) && event(short, .Down { button: .Left, clicks: 1 }, 10.0, 45.0, none) is .None
+    assert event(short, .Down { button: .Left, clicks: 2 }, 180.0, 5.0, none) is .None && event(short, .Down { button: .Left, clicks: 2 }, 10.0, 45.0, ui.Mods { shift: true }) is .None
+}
+
 test "typing and deleting reach the app, if there is a cell" {
     let grid = sample()
     let empty = datagrid.Grid.new(datagrid.Layout.new([], 0, 20.0))

@@ -358,7 +358,10 @@ priv fn press_action(g: Grid, body: Size, at: Point, clicks: u32, mods: ui.Mods)
     let (left, extend) = (g.panes(body).left, mods.shift)
     if at.x >= body.w - TRACK_W && g.thumb(.Y, body) is .Some(_) { return .Some(.GrabThumb { axis: .Y, at: at.y }) }
     if at.y >= body.h - TRACK_W && at.x >= left && g.thumb(.X, body) is .Some(_) { return .Some(.GrabThumb { axis: .X, at: at.x - left }) }
-    match g.target_at(at, body)? {
+    let .Some(target) = g.target_at(at, body) else {
+        return if clicks == 2 && !extend && g.content(at, body).y >= g.layout.rows().to_f64() * g.layout.row_h() { .Some(.Below) } else { .None }
+    }
+    match target {
         // The first click selected it, and may have moved the rows since.
         .Cell(cell) if mods.cmd && !extend => .Some(.Toggle(cell))
         .Row(row) if mods.cmd && !extend => .Some(.ToggleRow(row))

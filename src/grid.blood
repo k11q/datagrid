@@ -101,6 +101,8 @@ pub enum Action {
     SelectOne
     /// Command-C. The grid does nothing; the app can copy what is in `Grid.selection`.
     Copy
+    /// A double-click in the empty space below the last row. The grid does nothing; the app can add a row.
+    Below
     /// Text that was typed while a cell is selected. The grid only shows the cell; the app can edit it.
     Type(str)
     /// Backspace or Delete. The grid does nothing.
@@ -229,7 +231,7 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
         .Type(_) => g.reveal(view)
         .Hover(row) => g.hover = row
         .Head { .. } | .MoveCol { .. } => g.drag = .None
-        .Copy | .Delete | .Fit(_) => {}
+        .Copy | .Delete | .Below | .Fit(_) => {}
     }
 }
 

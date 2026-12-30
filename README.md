@@ -15,7 +15,7 @@ Add this to `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "datagrid", source: .Git { url: "https://github.com/k11q/datagrid.git", tag: "v0.9.0" }, allow_ffi: true }
+    Dep { name: "datagrid", source: .Git { url: "https://github.com/k11q/datagrid.git", tag: "v0.10.0" }, allow_ffi: true }
     Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
 ]
 ```
@@ -61,6 +61,7 @@ Always give an action to `Grid.apply` first. These also ask your app for somethi
 | `Icon(cell)` | Click on the symbol in a cell | Whatever the symbol means |
 | `Type(text)` | Typing, also Space | Edit the cell at `Grid.cursor`, starting with this text |
 | `Delete` | Backspace, Delete | Empty the cells or delete the rows |
+| `Below` | A double-click below the last row | Add a row |
 | `Copy` | Command-C | Copy the selection |
 | `Head { col, add }` | Click on a name, with Option if `add` | Sort |
 | `Menu { on, x, y }` | Right click, Control-click | Open a menu at this place in the window. `on` is `Blank` where there is no cell |
