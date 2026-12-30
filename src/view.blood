@@ -8,6 +8,8 @@ const FONT_PT: f32 = 13.0
 pub const FONT: ui.Font = ui.Font { size_pt: FONT_PT, face: ui.FACE_MONO }
 /// How strongly the accent colours selected cells.
 const TINT: f32 = 0.06
+/// On a light ground, less than this can hardly be seen.
+const LIGHT_TINT: f32 = 0.2
 /// How much of the text's colour is under the row that the pointer is on.
 const HOVER: f32 = 0.035
 const RING_W: f32 = 1.5
@@ -166,7 +168,7 @@ priv fn paint_head<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, body: Size, th
 priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, body: Size, theme: ui.Theme, look: |Cell| -> CellLook) -> Vec<(Cell, str)> {
     let icons: Vec<(Cell, str)> = []
     let advance = v.measure_text("0", g.font).to_f64()
-    let tint = theme.accent.with_alpha(TINT)
+    let tint = theme.accent.with_alpha(if theme.bg.r > 0.5 { LIGHT_TINT } else { TINT })
     let size = g.layout.size()
     let row_h = g.layout.row_h()
     // What has one line stands beside the first line of the others.

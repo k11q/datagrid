@@ -11,8 +11,12 @@ priv fn sample() -> datagrid.Grid {
     datagrid.Grid.new(datagrid.Layout.new([100.0, 50.0, 200.0], 1000, 20.0))
 }
 
-priv fn draw(g: datagrid.Grid, mut v: ui.View<datagrid.Action>) {
-    datagrid.view(mut v, "grid", g, SIZE, ui.Theme.dark(),
+priv fn draw(g: datagrid.Grid, mut v: ui.View<datagrid.Action>) { draw_as(g, mut v, ui.Theme.dark()) }
+
+priv fn draw_light(g: datagrid.Grid, mut v: ui.View<datagrid.Action>) { draw_as(g, mut v, ui.Theme.light()) }
+
+priv fn draw_as(g: datagrid.Grid, mut v: ui.View<datagrid.Action>, theme: ui.Theme) {
+    datagrid.view(mut v, "grid", g, SIZE, theme,
         { col => "col${col}" },
         { cell => look(cell) },
         .None, { mut _, _, _ => },
@@ -108,6 +112,16 @@ test "the cursor has a ring, and other selected cells only a tint" {
     assert rings == [ui.Rect.new(100.0, 40.0, 50.0, 20.0)]
     let tints = [p.mark.at for p in paints if p.mark.fill == accent.with_alpha(datagrid.TINT)]
     assert tints == [ui.Rect.new(0.0, 40.0, 100.0, 20.0), ui.Rect.new(100.0, 40.0, 50.0, 20.0)]
+}
+
+test "selected cells have a stronger tint on a light ground" {
+    let grid = sample()
+    let theme = ui.Theme.light()
+    let scene = ui.Scene.open<datagrid.Action>(16, 200.0, 128.0)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(grid, mut shell, ui.OutlineText {}, draw_light)
+    let paints = scene.slab.v.decl.paints.clone()
+    assert [p.mark.at for p in paints if p.mark.fill == theme.accent.with_alpha(datagrid.LIGHT_TINT)].len() == 1
 }
 
 test "a cell chooses its colour and side" {
