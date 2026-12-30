@@ -9,6 +9,8 @@ pub const CHAR_W: f64 = 8.25
 const NUMBER_PAD: f64 = 10.0
 /// Columns are frozen only if this much is left for the others.
 const MIN_ROOM: f64 = 60.0
+/// How far the pointer goes before a press on a name becomes a drag.
+const DRAG_REACH: f64 = 4.0
 
 pub struct Grid {
     pub layout: Layout
@@ -25,6 +27,8 @@ pub struct Grid {
     pub numbers: Option<u64> = .None
     /// How many columns at the left stay when the others scroll.
     pub frozen: u64 = 0
+    /// Columns can be dragged by their names. The app has to move them, see `MoveCol`.
+    pub movable: bool = false
     /// The row under the pointer.
     pub hover: Option<u64> = .None
     /// The font of cells and row numbers. All its characters must have the same width.
@@ -44,6 +48,8 @@ pub struct Grid {
 pub enum Drag {
     /// The right edge of a column.
     Edge(u64)
+    /// The name of a column, pressed at `from`. `at` is where it is now, once it has moved.
+    Head { col: u64, add: bool, from: f64, at: Option<f64> }
     /// A scroll thumb, held `grip` points from its start.
     Thumb { axis: Axis, grip: f64 }
     /// The end of the selection.
@@ -103,6 +109,10 @@ pub enum Action {
     /// A click on the name of a column. `add` means that Option was held. The grid does nothing; the
     /// app can sort.
     Head { col: u64, add: bool }
+    /// A press on the name of a column that is `movable`. Letting go sends `Head`, or `MoveCol` after a drag.
+    GrabHead { col: u64, add: bool, at: f64 }
+    /// A column was dragged, and `to` is its new place. The grid does nothing; the app can change the order.
+    MoveCol { col: u64, to: u64 }
     /// A double-click on the right edge of a column. The grid does nothing; the app can use `fit_width` and
     /// `Grid.resize_col`.
     Fit(u64)
@@ -182,6 +192,7 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
             g.anchor = Cell { row: 0, col: 0 }
             g.cursor = Cell { row: g.layout.rows().saturating_sub(1), col: g.layout.cols().saturating_sub(1) }
         }
+        .GrabHead { col, add, at } => g.drag = .Some(.Head { col, add, from: at, at: .None })
         .GrabEdge(col) => g.drag = .Some(.Edge(col))
         .GrabThumb { axis, at } => if g.thumb(axis, view) is .Some(thumb) {
             let on_thumb = at >= thumb.at && at < thumb.at + thumb.len
@@ -196,6 +207,11 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
                 let left = g.layout.col_x(col)
                 g.resize_col(col, right - left, view)
             }
+            .Some(.Head { col, add, from, at: old }) => if old is .Some(_) || std.f64.abs(at.x - from) >= DRAG_REACH {
+                let inside = std.f64.clamp(at.x, g.numbers_w(), view.w)
+                g.scroll_to(Point { x: g.scroll.x + at.x - inside, y: g.scroll.y }, view)
+                g.drag = .Some(.Head { col, add, from, at: .Some(inside) })
+            }
             .Some(.Thumb { axis: .X, grip }) => g.drag_thumb(.X, at.x - g.panes(view).left - grip, view)
             .Some(.Thumb { axis: .Y, grip }) => g.drag_thumb(.Y, at.y - grip, view)
             .Some(.Cells) => if g.layout.nearest(g.content(at, view)) is .Some(cell) && cell != g.cursor { g.move_to(cell, view) }
@@ -208,8 +224,25 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
         }
         .Type(_) => g.reveal(view)
         .Hover(row) => g.hover = row
-        .Head { .. } | .Copy | .Delete | .Fit(_) => {}
+        .Head { .. } | .MoveCol { .. } => g.drag = .None
+        .Copy | .Delete | .Fit(_) => {}
     }
+}
+
+/// The column that the dragged one would land before, or their count for the end. `None` if it would stay.
+fn Grid.landing(g: Grid, view: Size) -> Option<u64> {
+    let .Some(.Head { col, at: .Some(at), .. }) = g.drag else { return .None }
+    let x = g.content(Point { x: at, y: 0.0 }, view).x
+    let before: u64 = 0
+    while before < g.layout.cols() && g.layout.col_x(before) + g.layout.col_w(before) / 2.0 < x { before += 1 }
+    if before == col || before == col + 1 { .None } else { .Some(before) }
+}
+
+/// What letting go of a name does.
+fn Grid.drop_head(g: Grid, view: Size) -> Action {
+    let .Some(.Head { col, add, at, .. }) = g.drag else { return .Drop }
+    if at is .None { return .Head { col, add } }
+    if g.landing(view) is .Some(before) { .MoveCol { col, to: if before > col { before - 1 } else { before } } } else { .Drop }
 }
 
 /// Sets the width of a column, and keeps the scroll position inside the content.

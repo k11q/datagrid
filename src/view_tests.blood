@@ -724,3 +724,41 @@ test "every selected block has the tint, and only the cursor a ring" {
     assert [p.mark.at for p in paints if p.mark.border_color == accent] == [ui.Rect.new(100.0, 40.0, 50.0, 20.0)]
     assert [p.mark.at for p in paints if p.mark.fill == accent.with_alpha(datagrid.TINT)] == [ui.Rect.new(0.0, 0.0, 100.0, 20.0), ui.Rect.new(100.0, 40.0, 50.0, 20.0)]
 }
+
+/// The lines that show where a column would land, in the header and beside the rows.
+priv fn landing_lines(g: datagrid.Grid) -> Vec<f32> { [p.mark.at.x for p in open(g).slab.v.decl.paints if p.mark.at.w == datagrid.LANDING_W && p.mark.fill == ui.Theme.dark().accent] }
+
+test "a column is dragged by its name, with a line where it lands" {
+    let grid = sample()
+    grid.movable = true
+    let scene = open(grid)
+    // A press alone still sorts, but only when the mouse is let go.
+    assert pressed(grid, 50.0, true) == .Some(.GrabHead { col: 0, add: true, at: 50.0 })
+    send(mut scene, mut grid, .Down { x: 50.0, y: 10.0 })
+    assert grid.drop_head(datagrid.body_size(SIZE)) == .Head { col: 0, add: false }
+    send(mut scene, mut grid, .Move { x: 52.0, y: 10.0 })
+    assert grid.landing(datagrid.body_size(SIZE)) is .None && grid.drop_head(datagrid.body_size(SIZE)) is .Head { .. }
+    // The middle of the next column is at 125.
+    send(mut scene, mut grid, .Move { x: 120.0, y: 10.0 })
+    assert landing_lines(grid).is_empty() && grid.drop_head(datagrid.body_size(SIZE)) == .Drop
+    send(mut scene, mut grid, .Move { x: 130.0, y: 10.0 })
+    assert landing_lines(grid) == [149.0, 149.0] && grid.drop_head(datagrid.body_size(SIZE)) == .MoveCol { col: 0, to: 1 }
+    send(mut scene, mut grid, .Up { x: 130.0, y: 10.0 })
+    assert grid.drag is .None
+}
+
+test "a dragged column goes to either end, also what is not on screen" {
+    let g = sample()
+    let body = datagrid.body_size(SIZE)
+    g.apply(.GrabHead { col: 2, add: false, at: 180.0 }, body)
+    g.apply(.Drag(datagrid.Point { x: 20.0, y: 0.0 }), body)
+    assert g.drop_head(body) == .MoveCol { col: 2, to: 0 } && landing_lines(g) == [0.0, 0.0]
+    g.apply(.GrabHead { col: 0, add: false, at: 50.0 }, body)
+    // Past the edge, each movement scrolls.
+    g.apply(.Drag(datagrid.Point { x: 260.0, y: 0.0 }), body)
+    assert g.scroll.x == 60.0
+    g.apply(.Drag(datagrid.Point { x: 400.0, y: 0.0 }), body)
+    assert g.scroll.x == 150.0 && g.drop_head(body) == .MoveCol { col: 0, to: 2 }
+    g.apply(.Drop, body)
+    assert g.drag is .None && g.landing(body) is .None
+}

@@ -11,6 +11,8 @@ const TINT: f32 = 0.06
 /// How much of the text's colour is under the row that the pointer is on.
 const HOVER: f32 = 0.035
 const RING_W: f32 = 1.5
+/// The line where a dragged column would land.
+const LANDING_W: f32 = 2.0
 const CELL_PAD: f64 = 8.0
 const THUMB_W: f64 = 6.0
 const THUMB_MARGIN: f64 = 2.0
@@ -18,6 +20,9 @@ const THUMB_MARGIN: f64 = 2.0
 const TRACK_W: f64 = 14.0
 /// How close to a column edge the pointer must be to drag it.
 const GRAB_REACH: f64 = 4.0
+
+/// How strongly the accent colours the name of a dragged column.
+const DRAGGED: f32 = 0.15
 
 const HEAD_ICON: f32 = 12.0
 
@@ -89,19 +94,19 @@ pub fn view<Msg>(
     // Two groups side by side, so that what is scrolled sideways cannot cover what stays.
     v.col(key, ui.Box { w: .Fixed(size.w.to_f32()), h: .Fixed(size.h.to_f32()) }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(HEADER_H.to_f32()), style: head_style }) { mut v =>
-            if fixed.w > 0.0 { v.stack("fixed", fixed.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, fixed, theme, title, icons) } }
-            v.stack("moving", moving.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, moving, theme, title, icons) }
+            if fixed.w > 0.0 { v.stack("fixed", fixed.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, fixed, body, theme, title, icons) } }
+            v.stack("moving", moving.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, moving, body, theme, title, icons) }
         }
         v.on_input { move e => reply(head_action(g, body, e)) { move action => send(move action) } }
 
         v.stack("body", ui.Box { h: .Fixed(body.h.to_f32()), style: body_style }) { mut v =>
             v.row("cells", ui.Box { h: .Fixed(body.h.to_f32()) }) { mut v =>
                 if fixed.w > 0.0 { v.stack("fixed", fixed.box(body.h, clip)) { mut v =>
-                    let symbols = paint_rows(mut v, g, fixed, rows, body.h, theme, look)
+                    let symbols = paint_rows(mut v, g, fixed, rows, body, theme, look)
                     place_icons(mut v, g, fixed, symbols, theme)
                 } }
                 v.stack("moving", moving.box(body.h, clip)) { mut v =>
-                    let symbols = paint_rows(mut v, g, moving, rows, body.h, theme, look)
+                    let symbols = paint_rows(mut v, g, moving, rows, body, theme, look)
                     let inset = THUMB_W + THUMB_MARGIN
                     if g.thumb(.Y, body) is .Some(thumb) {
                         paint_thumb(mut v, Point { x: moving.w - inset, y: thumb.at }, Size { w: THUMB_W, h: thumb.len }, theme)
@@ -132,14 +137,16 @@ priv fn Pane.cell_rect(p: Pane, g: Grid, col: u64, y: f64, h: f64) -> ui.Rect {
     ui.Rect.new((g.layout.col_x(col) - p.x).to_f32(), y.to_f32(), g.layout.col_w(col).to_f32(), h.to_f32())
 }
 
-priv fn paint_head<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, theme: ui.Theme, title: |u64| -> str, icons: [HeadIcon]) {
+priv fn paint_head<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, body: Size, theme: ui.Theme, title: |u64| -> str, icons: [HeadIcon]) {
     for col in pane.cols.first..pane.cols.end {
         let area = pane.cell_rect(g, col, 0.0, HEADER_H)
+        if g.drag is .Some(.Head { col: dragged, at: .Some(_), .. }) && dragged == col { let _ = v.paint_rect(ui.PaintRect { at: area, fill: theme.accent.with_alpha(DRAGGED) }) }
         let taken = if [i.col for i in icons].contains(col) { HEAD_ICON } else { 0.0 }
         paint_title(mut v, title(col), ui.Rect.new(area.x, area.y, area.w - taken, area.h), theme)
     }
     paint_columns(mut v, g, pane, HEADER_H, theme)
     paint_line(mut v, ui.Rect.new(0.0, HEADER_H.to_f32() - 1.0, pane.w.to_f32(), 1.0), theme.border)
+    paint_landing(mut v, g, pane, body, HEADER_H, theme)
     // Nothing can be painted after a child.
     for icon in icons {
         if !pane.cols.contains(icon.col) { continue }
@@ -153,7 +160,7 @@ priv fn paint_head<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, theme: ui.Them
 }
 
 /// Paints the cells, and gives the symbols in them, because nothing can be painted after a child.
-priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h: f64, theme: ui.Theme, look: |Cell| -> CellLook) -> Vec<(Cell, str)> {
+priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, body: Size, theme: ui.Theme, look: |Cell| -> CellLook) -> Vec<(Cell, str)> {
     let icons: Vec<(Cell, str)> = []
     let advance = v.measure_text("0", g.font).to_f64()
     let tint = theme.accent.with_alpha(TINT)
@@ -182,12 +189,21 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h:
         }
         paint_line(mut v, ui.Rect.new(0.0, (y + row_h).to_f32() - 1.0, right, 1.0), theme.border)
     }
-    paint_columns(mut v, g, pane, std.f64.min(size.h - g.scroll.y, h), theme)
+    paint_columns(mut v, g, pane, std.f64.min(size.h - g.scroll.y, body.h), theme)
     if rows.contains(g.cursor.row) && pane.cols.contains(g.cursor.col) {
         let at = pane.cell_rect(g, g.cursor.col, g.layout.row_y(g.cursor.row) - g.scroll.y, row_h)
         let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), border_w: RING_W, border_color: theme.accent })
     }
+    paint_landing(mut v, g, pane, body, body.h, theme)
     icons
+}
+
+/// A line where the dragged column would land.
+priv fn paint_landing<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, body: Size, h: f64, theme: ui.Theme) {
+    let .Some(before) = g.landing(body) else { return }
+    let x = g.layout.col_x(before) - pane.x
+    // At the edges, all of it stays inside.
+    if x >= 0.0 && x <= pane.w { paint_line(mut v, ui.Rect.new(std.f32.clamp(x.to_f32() - LANDING_W / 2.0, 0.0, std.f32.max(pane.w.to_f32() - LANDING_W, 0.0)), 0.0, LANDING_W, h.to_f32()), theme.accent) }
 }
 
 priv fn place_icons<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, icons: [(Cell, str)], theme: ui.Theme) {
@@ -255,12 +271,13 @@ priv fn reply<Msg>(move action: Option<Action>, send: |move Action| -> Msg) -> u
 }
 
 fn head_action(g: Grid, body: Size, e: ui.InputEvent) -> Option<Action> {
-    let .Down { clicks, .. } = e.kind else { return shared_action(g, e) }
+    let .Down { clicks, .. } = e.kind else { return shared_action(g, body, e) }
     let col = g.col_at(e.x.to_f64(), body)
     if asks_menu(e) { return if col is .Some(col) { .Some(menu(.Head(col), e)) } else { .None } }
     if !(e.kind is .Down { button: .Left, .. }) { return .None }
     if g.edge_at(e.x.to_f64(), body) is .Some(edge) { return .Some(if clicks == 2 { .Fit(edge) } else { .GrabEdge(edge) }) }
-    if col is .Some(col) { .Some(.Head { col, add: e.mods.opt }) } else { .None }
+    let .Some(col) = col else { return .None }
+    .Some(if g.movable { .GrabHead { col, add: e.mods.opt, at: e.x.to_f64() } } else { .Head { col, add: e.mods.opt } })
 }
 
 /// Whether it is a right click, or a Control-click as on a Mac with one button.
@@ -312,7 +329,7 @@ fn body_action(g: Grid, body: Size, edit: Option<Edit>, e: ui.InputEvent) -> Opt
         .Key { key, .. } => if step_for(key, e.mods) is .Some(step) {
             .Some(if e.mods.shift && key != .Tab { .ExtendBy(step) } else { .Move(step) })
         } else { .None }
-        _ => shared_action(g, e)
+        _ => shared_action(g, body, e)
     }
 }
 
@@ -352,10 +369,11 @@ fn icon_action(g: Grid, body: Size, e: ui.InputEvent, move action: Option<Action
 }
 
 /// Scrolling and dragging work the same over the header and the rows.
-priv fn shared_action(g: Grid, e: ui.InputEvent) -> Option<Action> {
+priv fn shared_action(g: Grid, body: Size, e: ui.InputEvent) -> Option<Action> {
     match e.kind {
         .Wheel { dx, dy, .. } => .Some(.Scroll { dx: dx.to_f64(), dy: dy.to_f64() })
         .Move if g.drag is .Some(_) => .Some(.Drag(Point { x: e.x.to_f64(), y: e.y.to_f64() }))
+        .Up { .. } if g.drag is .Some(.Head { .. }) => .Some(g.drop_head(body))
         .Up { .. } | .Cancel if g.drag is .Some(_) => .Some(.Drop)
         _ => .None
     }
