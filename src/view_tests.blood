@@ -699,3 +699,28 @@ test "a click on the symbol of a cell tells the app, and selects the cell" {
     g.apply(.Icon(at(1, 1)), datagrid.body_size(SIZE))
     assert g.cursor == at(1, 1) && g.anchor == at(1, 1) && g.drag is .None && g.scroll.x == 150.0
 }
+
+priv fn escape(g: datagrid.Grid) -> Option<datagrid.Action> { event(g, .Key { key: .Escape, repeat: false }, 0.0, 0.0, ui.Mods {}) }
+
+test "Command-click, Shift-Space and Escape change what is selected" {
+    let g = sample()
+    assert told(g, press(80.0, 25.0, 1, ui.Mods { cmd: true })) == .Some(.Toggle(at(1, 0)))
+    assert told(g, press(80.0, 25.0, 1, ui.Mods { cmd: true, shift: true })) == .Some(.Press { cell: at(1, 0), extend: true })
+    g.numbers = .Some(1)
+    assert told(g, press(5.0, 25.0, 1, ui.Mods { cmd: true })) == .Some(.ToggleRow(1))
+    assert event(g, .Key { key: .Space, repeat: false }, 0.0, 0.0, ui.Mods { shift: true }) == .Some(.SelectRows)
+    // Escape is for the app if there is nothing to take back.
+    g.whole_rows = true
+    assert escape(g) == .None
+    g.apply(.Toggle(at(2, 1)), datagrid.body_size(SIZE))
+    assert escape(g) == .Some(.SelectOne)
+}
+
+test "every selected block has the tint, and only the cursor a ring" {
+    let grid = sample()
+    grid.apply(.Toggle(at(2, 1)), datagrid.body_size(SIZE))
+    let accent = ui.Theme.dark().accent
+    let paints = open(grid).slab.v.decl.paints.clone()
+    assert [p.mark.at for p in paints if p.mark.border_color == accent] == [ui.Rect.new(100.0, 40.0, 50.0, 20.0)]
+    assert [p.mark.at for p in paints if p.mark.fill == accent.with_alpha(datagrid.TINT)] == [ui.Rect.new(0.0, 0.0, 100.0, 20.0), ui.Rect.new(100.0, 40.0, 50.0, 20.0)]
+}

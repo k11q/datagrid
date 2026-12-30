@@ -18,6 +18,8 @@ pub struct Grid {
     pub anchor: Cell = Cell { row: 0, col: 0 }
     /// Whole rows are selected, not cells.
     pub whole_rows: bool = false
+    /// What was selected before that and stays, with Command.
+    pub others: Vec<Block> = []
     pub drag: Option<Drag> = .None
     /// The number of the first row. `None` shows no row numbers.
     pub numbers: Option<u64> = .None
@@ -28,6 +30,12 @@ pub struct Grid {
     /// The font of cells and row numbers. All its characters must have the same width.
     pub font: ui.Font = FONT
 }
+
+/// Cells that were selected together.
+@derive(Copy, Eq, Show) pub struct Block { pub rows: Span, pub cols: Span }
+
+/// Rows in which the same columns are selected.
+@derive(Eq, Show) pub struct Band { pub rows: Span, pub cols: Vec<Span> }
 
 @derive(Copy, Eq, Show) pub enum Axis { X, Y }
 
@@ -66,6 +74,9 @@ pub enum Action {
     Press { cell: Cell, extend: bool }
     /// A press on a row number, with Shift if `extend`.
     PressRow { row: u64, extend: bool }
+    /// A press with Command: selects this cell too, or no longer. One cell always stays selected.
+    Toggle(Cell)
+    ToggleRow(u64)
     /// Return or a double-click on a cell. The grid only selects it; the app can show or edit it.
     Open(Cell)
     /// A click on the symbol in a cell. The grid only selects the cell.
@@ -76,6 +87,10 @@ pub enum Action {
     /// The same with the keyboard.
     ExtendBy(Step)
     SelectAll
+    /// Shift-Space. Selects all of each row that has a selected cell.
+    SelectRows
+    /// Escape while several cells are selected. Only the cursor stays.
+    SelectOne
     /// Command-C. The grid does nothing; the app can copy what is in `Grid.selection`.
     Copy
     /// Text that was typed while a cell is selected. The grid only shows the cell; the app can edit it.
@@ -138,24 +153,31 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
             g.whole_rows = true
             g.drag = .Some(.Rows)
         }
+        .Toggle(cell) => g.toggle(cell, false)
+        .ToggleRow(row) => g.toggle(Cell { row, ..g.cursor }, true)
         .Menu { on, .. } => {
             g.drag = .None
-            let (rows, cols) = g.selection()
             match on {
-                .Cell(cell) => if !rows.contains(cell.row) || !cols.contains(cell.col) { g.pick(cell, false) }
-                .Row(row) => if !g.whole_rows || !rows.contains(row) { g.pick(Cell { row, ..g.cursor }, false); g.whole_rows = true }
+                .Cell(cell) => if !g.is_selected(cell) { g.pick(cell, false) }
+                .Row(row) => if !g.is_row_selected(row) { g.pick(Cell { row, ..g.cursor }, false); g.whole_rows = true }
                 .Head(_) => ()
             }
         }
         .Move(step) => {
             g.whole_rows = false
             g.move_by(step, view)
-            g.anchor = g.cursor
+            g.keep_one()
         }
         .Extend(cell) => { g.pick(cell, true); g.reveal(view) }
         .ExtendBy(step) => g.move_by(step, view)
+        .SelectRows => {
+            g.others = [Block { cols: g.all_cols(), ..b } for b in g.others]
+            g.whole_rows = true
+        }
+        .SelectOne => g.keep_one()
         .SelectAll => {
             g.whole_rows = false
+            g.others = []
             // Without scrolling away from what the user sees.
             g.anchor = Cell { row: 0, col: 0 }
             g.cursor = Cell { row: g.layout.rows().saturating_sub(1), col: g.layout.cols().saturating_sub(1) }
@@ -231,10 +253,117 @@ priv fn Grid.drag_thumb(mut g: Grid, axis: Axis, start: f64, view: Size) {
     g.scroll_to(match axis { .X => Point { x: at, ..g.scroll }, .Y => Point { y: at, ..g.scroll } }, view)
 }
 
-/// The selected rows and columns, which are all columns if `whole_rows`. Empty in an empty grid.
+/// The rows and columns of the last block, which are all columns if `whole_rows`. Empty in an empty grid.
+/// `bands` has everything that is selected.
 pub fn Grid.selection(g: Grid) -> (Span, Span) {
-    let cols = g.layout.cols()
-    (between(g.anchor.row, g.cursor.row, g.layout.rows()), if g.whole_rows { Span { first: 0, end: cols } } else { between(g.anchor.col, g.cursor.col, cols) })
+    (between(g.anchor.row, g.cursor.row, g.layout.rows()), if g.whole_rows { g.all_cols() } else { between(g.anchor.col, g.cursor.col, g.layout.cols()) })
+}
+
+/// Everything that is selected, from top to bottom and each cell once.
+pub fn Grid.bands(g: Grid) -> Vec<Band> {
+    let blocks = g.blocks()
+    let edges: Vec<u64> = []
+    for b in blocks { edges.push(b.rows.first); edges.push(b.rows.end) }
+    edges.sort_by({ a, b => a.cmp(b) })
+    let out: Vec<Band> = []
+    for i in 1..edges.len() {
+        let rows = Span { first: edges[i - 1], end: edges[i] }
+        let cols = merged([b.cols for b in blocks if b.rows.contains(rows.first)])
+        if rows.is_empty() || cols.is_empty() { continue }
+        let last = out.len().saturating_sub(1)
+        if !out.is_empty() && out[last].rows.end == rows.first && out[last].cols == cols { out[last].rows.end = rows.end } else { out.push(Band { rows, cols }) }
+    }
+    out
+}
+
+pub fn Grid.is_selected(g: Grid, cell: Cell) -> bool {
+    let (rows, cols) = g.selection()
+    if rows.contains(cell.row) && cols.contains(cell.col) { return true }
+    for b in g.others { if b.has(cell) { return true } }
+    false
+}
+
+/// Whether a row was selected as a whole.
+fn Grid.is_row_selected(g: Grid, row: u64) -> bool {
+    if g.whole_rows && g.selection().0.contains(row) { return true }
+    for b in g.others { if b.cols == g.all_cols() && b.rows.contains(row) { return true } }
+    false
+}
+
+/// Whether Escape has something to do. Lists that always select a whole row keep it for the app.
+fn Grid.has_several(g: Grid) -> bool { !g.others.is_empty() || g.anchor != g.cursor }
+
+priv fn Grid.all_cols(g: Grid) -> Span { Span { first: 0, end: g.layout.cols() } }
+
+/// The last one is `selection`.
+priv fn Grid.blocks(g: Grid) -> Vec<Block> {
+    let (rows, cols) = g.selection()
+    let out = [Block { rows: b.rows.up_to(g.layout.rows()), cols: b.cols.up_to(g.layout.cols()) } for b in g.others]
+    out.push(Block { rows, cols })
+    [b for b in out if !b.rows.is_empty() && !b.cols.is_empty()]
+}
+
+priv fn Span.up_to(s: Span, end: u64) -> Span { Span { first: s.first, end: std.num.min(s.end, end) } }
+
+priv fn Block.has(b: Block, cell: Cell) -> bool { b.rows.contains(cell.row) && b.cols.contains(cell.col) }
+
+/// Spans in order, where those that touch are one.
+priv fn merged(move spans: Vec<Span>) -> Vec<Span> {
+    spans.sort_by({ a, b => a.first.cmp(b.first) })
+    let out: Vec<Span> = []
+    for s in spans {
+        let last = out.len().saturating_sub(1)
+        if !out.is_empty() && s.first <= out[last].end { out[last].end = std.num.max(out[last].end, s.end) } else { out.push(s) }
+    }
+    out
+}
+
+priv fn Grid.keep_one(mut g: Grid) {
+    g.whole_rows = false
+    g.others = []
+    g.anchor = g.cursor
+}
+
+/// Adds a cell or a row to the selection, or takes it away.
+priv fn Grid.toggle(mut g: Grid, cell: Cell, whole: bool) {
+    if !g.has(cell) { return }
+    if !(if whole { g.is_row_selected(cell.row) } else { g.is_selected(cell) }) {
+        g.others = g.blocks()
+        g.cursor = cell
+        g.anchor = cell
+        g.whole_rows = whole
+        g.drag = .Some(if whole { .Rows } else { .Cells })
+        return
+    }
+    g.drag = .None
+    let gone = Block { rows: Span { first: cell.row, end: cell.row + 1 }, cols: if whole { g.all_cols() } else { Span { first: cell.col, end: cell.col + 1 } } }
+    let left: Vec<Block> = []
+    for b in g.blocks() { for part in b.without(gone) { left.push(part) } }
+    let .Ok(last) = try left.pop() else { return }
+    g.others = left
+    // The cursor stays as near as it can, in a corner.
+    let (near_row, far_row) = ends_from(last.rows, cell.row)
+    let (near_col, far_col) = ends_from(last.cols, cell.col)
+    g.cursor = Cell { row: near_row, col: near_col }
+    g.anchor = Cell { row: far_row, col: far_col }
+    g.whole_rows = last.cols == g.all_cols() && (whole || g.whole_rows)
+}
+
+/// The first and the last of a span, beginning with the one that is nearer to `from`.
+priv fn ends_from(s: Span, from: u64) -> (u64, u64) { if from >= s.end { (s.end - 1, s.first) } else { (s.first, s.end - 1) } }
+
+/// What is left of a block: above, below, and beside.
+priv fn Block.without(b: Block, gone: Block) -> Vec<Block> {
+    let rows = Span { first: std.num.max(b.rows.first, gone.rows.first), end: std.num.min(b.rows.end, gone.rows.end) }
+    let cols = Span { first: std.num.max(b.cols.first, gone.cols.first), end: std.num.min(b.cols.end, gone.cols.end) }
+    if rows.is_empty() || cols.is_empty() { return [b] }
+    let parts: Vec<Block> = [
+        Block { rows: Span { first: b.rows.first, end: rows.first }, cols: b.cols }
+        Block { rows: Span { first: rows.end, end: b.rows.end }, cols: b.cols }
+        Block { rows, cols: Span { first: b.cols.first, end: cols.first } }
+        Block { rows, cols: Span { first: cols.end, end: b.cols.end } }
+    ]
+    [p for p in parts if !p.rows.is_empty() && !p.cols.is_empty()]
 }
 
 priv fn between(a: u64, b: u64, count: u64) -> Span {
@@ -252,7 +381,7 @@ fn Grid.has(g: Grid, cell: Cell) -> bool { cell.row < g.layout.rows() && cell.co
 priv fn Grid.pick(mut g: Grid, cell: Cell, extend: bool) {
     g.whole_rows = false
     if g.has(cell) { g.cursor = cell }
-    if !extend { g.anchor = g.cursor }
+    if !extend { g.keep_one() }
 }
 
 priv fn Grid.move_to(mut g: Grid, cell: Cell, view: Size) {

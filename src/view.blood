@@ -156,7 +156,6 @@ priv fn paint_head<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, theme: ui.Them
 priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h: f64, theme: ui.Theme, look: |Cell| -> CellLook) -> Vec<(Cell, str)> {
     let icons: Vec<(Cell, str)> = []
     let advance = v.measure_text("0", g.font).to_f64()
-    let (sel_rows, sel_cols) = g.selection()
     let tint = theme.accent.with_alpha(TINT)
     let size = g.layout.size()
     let row_h = g.layout.row_h()
@@ -168,7 +167,7 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h:
         }
         if g.numbers is .Some(first) && pane.numbers > 0.0 {
             let area = ui.Rect.new(0.0, y.to_f32(), pane.numbers.to_f32(), row_h.to_f32())
-            let chosen = g.whole_rows && sel_rows.contains(row)
+            let chosen = g.is_row_selected(row)
             if chosen { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
             paint_value(mut v, "${first + row}", area, advance, if chosen { theme.text } else { theme.subtle }, true, g.font)
         }
@@ -176,7 +175,7 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, h:
             let area = pane.cell_rect(g, col, y, row_h)
             let CellLook { text, color, fill, right, icon } = look(Cell { row, col })
             if fill is .Some(fill) { let _ = v.paint_rect(ui.PaintRect { at: area, fill }) }
-            if sel_rows.contains(row) && sel_cols.contains(col) { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
+            if g.is_selected(Cell { row, col }) { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
             let taken = if icon == "" { 0.0 } else { ICON_W.to_f32() }
             paint_value(mut v, text, ui.Rect.new(area.x, area.y, area.w - taken, area.h), advance, color ?? theme.text, right, g.font)
             if icon != "" { icons.push((Cell { row, col }, icon)) }
@@ -294,7 +293,7 @@ fn body_action(g: Grid, body: Size, edit: Option<Edit>, e: ui.InputEvent) -> Opt
     }
     match e.kind {
         .Down { .. } if asks_menu(e) => if g.target_at(at, body) is .Some(on) { .Some(menu(on, e)) } else { .None }
-        .Down { button: .Left, clicks } => press_action(g, body, at, clicks, e.mods.shift)
+        .Down { button: .Left, clicks } => press_action(g, body, at, clicks, e.mods)
         .Move if g.drag is .None => {
             let row: Option<u64> = match g.target_at(at, body) { .Some(.Cell(Cell { row, .. }) | .Row(row)) => .Some(row), _ => .None }
             if row != g.hover { .Some(.Hover(row)) } else { .None }
@@ -305,7 +304,9 @@ fn body_action(g: Grid, body: Size, edit: Option<Edit>, e: ui.InputEvent) -> Opt
         // Nothing to move to, open or change.
         .Key { .. } | .Text { .. } if !g.has(g.cursor) => .None
         .Text { text } if text != "" => .Some(.Type(text.clone()))
-        .Key { key: .Space, .. } if plain || e.mods == ui.Mods { shift: true } => .Some(.Type(" "))
+        .Key { key: .Space, .. } if plain => .Some(.Type(" "))
+        .Key { key: .Space, .. } if e.mods == ui.Mods { shift: true } => .Some(.SelectRows)
+        .Key { key: .Escape, .. } if plain && g.has_several() => .Some(.SelectOne)
         .Key { key: .Backspace | .Delete, .. } if plain => .Some(.Delete)
         .Key { key: .Enter, .. } if plain => .Some(.Open(g.cursor))
         .Key { key, .. } => if step_for(key, e.mods) is .Some(step) {
@@ -326,12 +327,14 @@ priv fn Grid.target_at(g: Grid, at: Point, body: Size) -> Option<Target> {
 }
 
 /// A press on a scrollbar takes hold of it; anywhere else it selects.
-priv fn press_action(g: Grid, body: Size, at: Point, clicks: u32, extend: bool) -> Option<Action> {
-    let left = g.panes(body).left
+priv fn press_action(g: Grid, body: Size, at: Point, clicks: u32, mods: ui.Mods) -> Option<Action> {
+    let (left, extend) = (g.panes(body).left, mods.shift)
     if at.x >= body.w - TRACK_W && g.thumb(.Y, body) is .Some(_) { return .Some(.GrabThumb { axis: .Y, at: at.y }) }
     if at.y >= body.h - TRACK_W && at.x >= left && g.thumb(.X, body) is .Some(_) { return .Some(.GrabThumb { axis: .X, at: at.x - left }) }
     match g.target_at(at, body)? {
         // The first click selected it, and may have moved the rows since.
+        .Cell(cell) if mods.cmd && !extend => .Some(.Toggle(cell))
+        .Row(row) if mods.cmd && !extend => .Some(.ToggleRow(row))
         .Cell(_) if clicks == 2 && !extend => .Some(.Open(g.cursor))
         .Cell(cell) => .Some(.Press { cell, extend })
         .Row(row) => .Some(.PressRow { row, extend })
