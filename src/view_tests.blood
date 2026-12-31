@@ -809,3 +809,23 @@ test "the lines of a cell are below each other, and one line stands at the top" 
 }
 
 priv fn line_y(scene: ui.Scene<datagrid.Action>, text: str) -> f64 { (text_origin(scene, text) ?? (0.0, -1.0)).1 }
+
+test "a scrollbar shows that the pointer is on it, until it leaves or the bar is let go" {
+    let grid = datagrid.Grid.new(datagrid.Layout.new([100.0, 100.0, 100.0, 100.0], 1000, 20.0))
+    let body = datagrid.body_size(SIZE)
+    let (right, bottom) = (body.w.to_f32() - 3.0, body.h.to_f32() - 3.0)
+    let none = ui.Mods {}
+    assert event(grid, .Move, right, 10.0, none) == .Some(.HoverBar(.Y)) && event(grid, .Move, 50.0, bottom, none) == .Some(.HoverBar(.X))
+    grid.apply(.Hover(.Some(3)), body)
+    grid.apply(.HoverBar(.Y), body)
+    assert grid.hover is .None && grid.bar == .Some(.Y)
+    // Nothing more to say while it stays there.
+    assert event(grid, .Move, right, 20.0, none) is .None
+    grid.apply(.GrabThumb { axis: .Y, at: 1.0 }, body)
+    grid.apply(.Drag(datagrid.Point { x: 5.0, y: 40.0 }), body)
+    assert grid.bar == .Some(.Y) && grid.scroll.y > 0.0
+    grid.apply(.Drop, body)
+    assert event(grid, .Move, 50.0, 10.0, none) is .Some(.Hover(_)) && event(grid, .Leave, 0.0, 0.0, none) == .Some(.Hover(.None))
+    grid.apply(.Hover(.None), body)
+    assert grid.bar is .None
+}

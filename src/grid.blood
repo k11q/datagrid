@@ -31,6 +31,8 @@ pub struct Grid {
     pub movable: bool = false
     /// The row under the pointer.
     pub hover: Option<u64> = .None
+    /// The scrollbar under the pointer.
+    pub bar: Option<Axis> = .None
     /// The font of cells and row numbers. All its characters must have the same width.
     pub font: ui.Font = FONT
     /// How many lines a long text can have in its cell. The rows must be high enough, see `line_h`.
@@ -122,6 +124,8 @@ pub enum Action {
     Fit(u64)
     /// The pointer is on another row.
     Hover(Option<u64>)
+    /// The pointer is on a scrollbar.
+    HoverBar(Axis)
     GrabEdge(u64)
     GrabThumb { axis: Axis, at: f64 }
     Drag(Point)
@@ -229,7 +233,8 @@ pub fn Grid.apply(mut g: Grid, action: Action, view: Size) {
             g.drag = .None
         }
         .Type(_) => g.reveal(view)
-        .Hover(row) => g.hover = row
+        .Hover(row) => { g.hover = row; g.bar = .None }
+        .HoverBar(axis) => { g.hover = .None; g.bar = .Some(axis) }
         .Head { .. } | .MoveCol { .. } => g.drag = .None
         .Copy | .Delete | .Below | .Fit(_) => {}
     }

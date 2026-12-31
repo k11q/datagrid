@@ -17,6 +17,8 @@ const RING_W: f32 = 1.5
 const LANDING_W: f32 = 2.0
 const CELL_PAD: f64 = 8.0
 const THUMB_W: f64 = 6.0
+/// The same under the pointer.
+const THUMB_WIDE: f64 = 9.0
 const THUMB_MARGIN: f64 = 2.0
 /// How far from the grid's edge a press takes hold of a scrollbar.
 const TRACK_W: f64 = 14.0
@@ -112,13 +114,7 @@ pub fn view<Msg>(
                 } }
                 v.stack("moving", moving.box(body.h, clip)) { mut v =>
                     let symbols = paint_rows(mut v, g, moving, rows, body, theme, look)
-                    let inset = THUMB_W + THUMB_MARGIN
-                    if g.thumb(.Y, body) is .Some(thumb) {
-                        paint_thumb(mut v, Point { x: moving.w - inset, y: thumb.at }, Size { w: THUMB_W, h: thumb.len }, theme)
-                    }
-                    if g.thumb(.X, body) is .Some(thumb) {
-                        paint_thumb(mut v, Point { x: thumb.at, y: body.h - inset }, Size { w: thumb.len, h: THUMB_W }, theme)
-                    }
+                    for axis in [Axis.Y, .X] { paint_bar(mut v, g, axis, moving.w, body, theme) }
                     place_icons(mut v, g, moving, symbols, theme)
                 }
             }
@@ -323,9 +319,11 @@ fn body_action(g: Grid, body: Size, edit: Option<Edit>, e: ui.InputEvent) -> Opt
         .Down { button: .Left, clicks } => press_action(g, body, at, clicks, e.mods)
         .Move if g.drag is .None => {
             let row: Option<u64> = match g.target_at(at, body) { .Some(.Cell(Cell { row, .. }) | .Row(row)) => .Some(row), _ => .None }
-            if row != g.hover { .Some(.Hover(row)) } else { .None }
+            let bar = g.bar_at(at, body)
+            if bar is .Some(axis) { if g.bar == bar { .None } else { .Some(.HoverBar(axis)) } }
+            else if row != g.hover || g.bar is .Some(_) { .Some(.Hover(row)) } else { .None }
         }
-        .Leave if g.hover is .Some(_) => .Some(.Hover(.None))
+        .Leave if g.hover is .Some(_) || g.bar is .Some(_) => .Some(.Hover(.None))
         .Key { key: .Char { ch: 'c' }, .. } if e.mods == ui.Mods { cmd: true } => .Some(.Copy)
         .Key { key: .Char { ch: 'a' }, .. } if e.mods == ui.Mods { cmd: true } => .Some(.SelectAll)
         // Nothing to move to, open or change.
@@ -353,11 +351,17 @@ priv fn Grid.target_at(g: Grid, at: Point, body: Size) -> Option<Target> {
     if g.layout.cell_at(content) is .Some(cell) { .Some(.Cell(cell)) } else { .None }
 }
 
+/// The scrollbar at a point of the view.
+fn Grid.bar_at(g: Grid, at: Point, body: Size) -> Option<Axis> {
+    if at.x >= body.w - TRACK_W && g.thumb(.Y, body) is .Some(_) { .Some(.Y) }
+    else if at.y >= body.h - TRACK_W && at.x >= g.panes(body).left && g.thumb(.X, body) is .Some(_) { .Some(.X) }
+    else { .None }
+}
+
 /// A press on a scrollbar takes hold of it; anywhere else it selects.
 priv fn press_action(g: Grid, body: Size, at: Point, clicks: u32, mods: ui.Mods) -> Option<Action> {
     let (left, extend) = (g.panes(body).left, mods.shift)
-    if at.x >= body.w - TRACK_W && g.thumb(.Y, body) is .Some(_) { return .Some(.GrabThumb { axis: .Y, at: at.y }) }
-    if at.y >= body.h - TRACK_W && at.x >= left && g.thumb(.X, body) is .Some(_) { return .Some(.GrabThumb { axis: .X, at: at.x - left }) }
+    if g.bar_at(at, body) is .Some(axis) { return .Some(.GrabThumb { axis, at: match axis { .X => at.x - left, .Y => at.y } }) }
     let .Some(target) = g.target_at(at, body) else {
         return if clicks == 2 && !extend && g.content(at, body).y >= g.layout.rows().to_f64() * g.layout.row_h() { .Some(.Below) } else { .None }
     }
@@ -450,9 +454,24 @@ priv fn title_font() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MEDIUM) }
 
 priv fn paint_line<Msg>(mut v: ui.View<Msg>, at: ui.Rect, fill: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at, fill }) }
 
-priv fn paint_thumb<Msg>(mut v: ui.View<Msg>, from: Point, size: Size, theme: ui.Theme) {
-    let at = ui.Rect.new(from.x.to_f32(), from.y.to_f32(), size.w.to_f32(), size.h.to_f32())
-    let _ = v.paint_rect(ui.PaintRect { at, fill: theme.muted.with_alpha(0.5), radius: (THUMB_W / 2.0).to_f32() })
+/// A scrollbar. Under the pointer it gets wider and stronger and shows its track, and stays so while it is dragged.
+priv fn paint_bar<Msg>(mut v: ui.View<Msg>, g: Grid, axis: Axis, w: f64, body: Size, theme: ui.Theme) {
+    let .Some(thumb) = g.thumb(axis, body) else { return }
+    let held = g.drag is .Some(.Thumb { axis: a, .. }) && a == axis
+    let near = held || g.drag is .None && g.bar == .Some(axis)
+    let wide = if near { THUMB_WIDE } else { THUMB_W }
+    if near { paint_strip(mut v, axis, w, body, Thumb { at: 0.0, len: match axis { .Y => body.h, .X => w } }, 0.0, TRACK_W, theme.muted.with_alpha(0.12)) }
+    let color = theme.muted.with_alpha(if held { 1.0 } else if near { 0.85 } else { 0.45 })
+    paint_strip(mut v, axis, w, body, thumb, if near { (TRACK_W - wide) / 2.0 } else { THUMB_MARGIN }, wide, color, (wide / 2.0).to_f32())
+}
+
+/// A part of a scrollbar, `wide` across and `edge` away from the end of the view.
+priv fn paint_strip<Msg>(mut v: ui.View<Msg>, axis: Axis, w: f64, body: Size, along: Thumb, edge: f64, wide: f64, fill: ui.Color, radius: f32 = 0.0) {
+    let at = match axis {
+        .Y => ui.Rect.new((w - edge - wide).to_f32(), along.at.to_f32(), wide.to_f32(), along.len.to_f32())
+        .X => ui.Rect.new(along.at.to_f32(), (body.h - edge - wide).to_f32(), along.len.to_f32(), wide.to_f32())
+    }
+    let _ = v.paint_rect(ui.PaintRect { at, fill, radius })
 }
 
 /// A name does not have equal characters, so it is measured.
