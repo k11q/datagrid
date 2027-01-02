@@ -45,7 +45,8 @@ grid.apply(action, datagrid.body_size(size))
 Its `icon` is a macOS symbol at the right edge, such as `arrow.right`, that can be clicked. If a column has some, make it
 `datagrid.ICON_W` wider than `fit_width` says. Screen readers do not hear of it, so offer the same in another way too.
 After the last argument, `[datagrid.HeadIcon { col: 0, symbol: "chevron.up" }]` puts macOS symbols after the titles of columns.
-The last one is a `datagrid.Head`: which titles stand at the right, as in `Head { right: [0] }`, and their font and colours.
+Then comes a `datagrid.Head`: which titles stand at the right, as in `Head { right: [0] }`, and their font and colours.
+The last one is a `datagrid.Body`, with what is behind the rows: stripes, the chosen row, and rows of their own colour such as new ones.
 `grid.font` is the font of cells and row numbers. All its characters must have the same width. Give it to `fit_width` too, and
 make the rows high enough for it.
 
