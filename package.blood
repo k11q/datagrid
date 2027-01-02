@@ -1,7 +1,7 @@
 /// A virtualised data grid for `ui`: column geometry, scrolling and cell selection.
 Package {
     name: "datagrid"
-    version: "0.12.0"
+    version: "0.13.0"
     toolchain: "0.0.25"
     src: "src"
     caps: []

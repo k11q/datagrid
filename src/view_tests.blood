@@ -95,11 +95,11 @@ test "the wheel scrolls the rows under a fixed header" {
 test "cells are painted at their column and row, moved by the scroll position" {
     let grid = sample()
     let scene = open(grid)
-    assert text_origin(scene, "r1c1") == .Some((108.0, 20.9))
+    assert text_origin(scene, "r1…") == .Some((110.0, 20.9))
     send(mut scene, mut grid, .Wheel { x: 50.0, y: 60.0, dy: 10.0, dx: 30.0 })
     assert grid.scroll == datagrid.Point { x: 30.0, y: 10.0 }
-    assert text_origin(scene, "r1c1") == .Some((78.0, 10.9))
-    assert text_origin(scene, "col1") == .Some((78.0, 5.9))
+    assert text_origin(scene, "r1…") == .Some((80.0, 10.9))
+    assert text_origin(scene, "co…") == .Some((80.0, 5.9))
 }
 
 test "the cursor has a ring, and other selected cells only a tint" {
@@ -130,7 +130,7 @@ test "a cell chooses its colour and side" {
     let marks = scene.slab.v.decl.paint_texts.clone()
     let own = [texts[i].clone() for i in 0..texts.len() if marks[i].rgb == [255u8, 0u8, 0u8] && marks[i].align == 2u8]
     let usual = [i for i in 0..texts.len() if marks[i].rgb != [255u8, 0u8, 0u8] && marks[i].align == 0u8]
-    assert own == ["r1c1"] && usual.len() == texts.len() - 1
+    assert own == ["r1…"] && usual.len() == texts.len() - 1
 }
 
 test "lines are painted once for each row and column" {
@@ -385,12 +385,12 @@ test "row numbers and frozen columns do not scroll sideways" {
     let left = grid.numbers_w()
     let scene = open(grid)
     let before = (text_x(scene, "101"), text_x(scene, "r0c0"), text_x(scene, "col0"))
-    assert before.1 == .Some(left + 8.0) && before.2 == before.1
-    assert text_x(scene, "r0c1") == .Some(left + 68.0) && text_x(scene, "col1") == .Some(left + 68.0)
+    assert before.1 == .Some(left + 10.0) && before.2 == before.1
+    assert text_x(scene, "r0…") == .Some(left + 70.0) && text_x(scene, "co…") == .Some(left + 70.0)
     send(mut scene, mut grid, .Wheel { x: 100.0, y: 60.0, dy: 20.0, dx: 20.0 })
     assert text_x(scene, "101") is .None
     assert (text_x(scene, "102"), text_x(scene, "r1c0"), text_x(scene, "col0")) == before
-    assert text_x(scene, "r1c1") == .Some(left + 48.0) && text_x(scene, "col1") == .Some(left + 48.0)
+    assert text_x(scene, "r1…") == .Some(left + 50.0) && text_x(scene, "co…") == .Some(left + 50.0)
 }
 
 test "the number of painted texts does not grow with numbers and frozen columns" {
@@ -658,9 +658,9 @@ test "a title has a symbol at its right, also when the column begins before the 
     assert scene.slab.v.decl.icons.len() == 2
     let head = ui.key("grid").child("head").child("moving")
     let (.Some(first), .Some(last)) = (scene.rect_of(head.child("icon 0").child("symbol")), scene.rect_of(head.child("icon 1").child("symbol"))) else { assert false; return }
-    assert first.x == 0.0 && last.x == 50.0
+    assert first.x == -2.0 && last.x == 48.0
     // The title leaves room for it.
-    assert painted(scene)[1] == "a…" && painted(scene)[2] == "a long title"
+    assert painted(scene)[1] == "…" && painted(scene)[2] == "a long title"
 }
 
 /// The symbol of the first column, which is 100 wide, with the title in the middle one.
@@ -680,9 +680,31 @@ priv fn head_symbol(scene: ui.Scene<datagrid.Action>) -> Option<ui.Rect> {
 
 test "a title stands where its cells do, with its symbol right after it" {
     let (.Some(short), .Some(longer)) = (head_symbol(sorted("a", datagrid.Head {})), head_symbol(sorted("abc", datagrid.Head {}))) else { assert false; return }
-    assert short.x > 8.0 && longer.x > short.x && longer.x < 80.0
+    assert short.x > 8.0 && longer.x > short.x && longer.x < 78.0
     let (.Some(short), .Some(longer)) = (head_symbol(sorted("a", datagrid.Head { right: [0] })), head_symbol(sorted("abc", datagrid.Head { right: [0] }))) else { assert false; return }
-    assert short.x == 80.0 && longer.x == 80.0
+    assert short.x == 78.0 && longer.x == 78.0
+}
+
+/// What is behind the rows from left to right, with where it is.
+priv fn behind(g: datagrid.Grid, back: datagrid.Body) -> Vec<(f32, ui.Color)> {
+    let scene = ui.Scene.open<datagrid.Action>(16, 200.0, 130.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(g, mut shell, ui.OutlineText {}) { g, mut v =>
+        datagrid.view(mut v, "grid", g, SIZE, ui.Theme.dark(), { _ => "" }, { _ => datagrid.CellLook { text: "a" } }, .None, { mut _, _, _ => }, { move action => action }, [], datagrid.Head {}, back)
+    }
+    [(p.mark.at.y, p.mark.fill) for p in scene.slab.v.decl.paints if p.mark.at.w == 200.0 && p.mark.at.h == 20.0]
+}
+
+test "rows have stripes, and the chosen one and those with a colour of their own hide them" {
+    let (stripe, pick, new) = (ui.Color { r: 0.1, g: 0.0, b: 0.0, a: 1.0 }, ui.Color { r: 0.2, g: 0.0, b: 0.0, a: 1.0 }, RED)
+    let g = sample()
+    g.cursor = at(1, 0)
+    g.anchor = at(1, 0)
+    let back = datagrid.Body { stripe: .Some(stripe), pick: .Some(pick), fills: [(3, new)], lines: false }
+    assert behind(g, back) == [(20.0, pick), (60.0, new)]
+    // Several cells have a tint instead.
+    g.anchor = at(0, 0)
+    assert behind(g, back) == [(20.0, stripe), (60.0, new)]
 }
 
 /// The same grid with a symbol in each cell of the first two columns.
@@ -715,19 +737,19 @@ test "a cell has a symbol at its right, also when it begins before the edge" {
     let g = sample()
     g.scroll = datagrid.Point { x: 85.0, y: 10.0 }
     let scene = with_icons(g)
-    assert symbol(scene, "0 0", "moving") == .Some(ui.Rect.new(-5.0, 30.0 - 10.0 + 4.0, 12.0, 12.0)) && symbol(scene, "1 1", "moving") == .Some(ui.Rect.new(45.0, 30.0 + 10.0 + 4.0, 12.0, 12.0))
+    assert symbol(scene, "0 0", "moving") == .Some(ui.Rect.new(-7.0, 30.0 - 10.0 + 4.0, 12.0, 12.0)) && symbol(scene, "1 1", "moving") == .Some(ui.Rect.new(43.0, 30.0 + 10.0 + 4.0, 12.0, 12.0))
     assert symbol(scene, "0 2", "moving") is .None
     let g = frozen()
     let left = g.numbers_w().to_f32()
     let scene = with_icons(g)
-    assert symbol(scene, "0 0", "fixed") == .Some(ui.Rect.new(left + 40.0, 30.0 + 4.0, 12.0, 12.0)) && symbol(scene, "1 1", "moving") == .Some(ui.Rect.new(left + 90.0, 30.0 + 20.0 + 4.0, 12.0, 12.0))
+    assert symbol(scene, "0 0", "fixed") == .Some(ui.Rect.new(left + 38.0, 30.0 + 4.0, 12.0, 12.0)) && symbol(scene, "1 1", "moving") == .Some(ui.Rect.new(left + 88.0, 30.0 + 20.0 + 4.0, 12.0, 12.0))
 }
 
 test "the text of a cell leaves room for its symbol" {
     let texts = with_icons(sample()).slab.v.decl.paint_texts.clone()
     // After the three titles, which are empty.
     let ends = [t.x + t.w for t in texts if t.y < 20.0 && t.align == 2u8]
-    assert ends.contains(100.0 - 8.0 - 16.0) && ends.contains(150.0 - 8.0 - 16.0)
+    assert ends.contains(100.0 - 10.0 - 16.0) && ends.contains(150.0 - 10.0 - 16.0)
 }
 
 test "a click on the symbol of a cell tells the app, and selects the cell" {

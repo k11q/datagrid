@@ -12,10 +12,10 @@ const TINT: f32 = 0.06
 const LIGHT_TINT: f32 = 0.2
 /// How much of the text's colour is under the row that the pointer is on.
 const HOVER: f32 = 0.035
-const RING_W: f32 = 1.5
+const RING_W: f32 = 2.0
 /// The line where a dragged column would land.
 const LANDING_W: f32 = 2.0
-const CELL_PAD: f64 = 8.0
+const CELL_PAD: f64 = 10.0
 const THUMB_W: f64 = 6.0
 /// The same under the pointer.
 const THUMB_WIDE: f64 = 9.0
@@ -51,6 +51,22 @@ pub struct Head {
     pub shine: Option<ui.Color> = .None
 }
 
+/// How the rows look.
+pub struct Body {
+    /// Behind every second row, also behind its number.
+    pub stripe: Option<ui.Color> = .None
+    /// Behind the row of the cursor while one cell is selected, and behind rows that are selected as a whole.
+    pub pick: Option<ui.Color> = .None
+    /// Behind single rows, such as new ones. It hides the two above.
+    pub fills: Vec<(u64, ui.Color)> = []
+    /// Whether there are lines between the rows.
+    pub lines: bool = true
+    /// The lines between the columns. `None` is a faint border.
+    pub line: Option<ui.Color> = .None
+    /// The size of the row numbers. `None` is that of the cells.
+    pub number_pt: Option<f32> = .None
+}
+
 /// The widest that `fit_width` makes a column.
 pub const MAX_FIT_W: f64 = 480.0
 
@@ -78,6 +94,10 @@ pub struct CellLook {
     pub right: bool = false
     /// One of macOS's own symbols, such as `arrow.right`, at the right edge. A click on it is an `Action.Icon`.
     pub icon: str = ""
+    /// Another face than the grid's, such as an italic one. Its characters must be as wide.
+    pub face: Option<u8> = .None
+    /// With a line through the text.
+    pub struck: bool = false
 }
 
 /// The cell that is edited in its place, and the least width of its editor.
@@ -103,6 +123,7 @@ pub fn view<Msg>(
     send: |move Action| -> Msg,
     icons: [HeadIcon] = [],
     head: Head = Head {},
+    back: Body = Body {},
 ) {
     let body = body_size(size)
     let rows = g.layout.visible_rows(g.scroll.y, body.h)
@@ -125,11 +146,11 @@ pub fn view<Msg>(
         v.stack("body", ui.Box { h: .Fixed(body.h.to_f32()), style: body_style }) { mut v =>
             v.row("cells", ui.Box { h: .Fixed(body.h.to_f32()) }) { mut v =>
                 if fixed.w > 0.0 { v.stack("fixed", fixed.box(body.h, clip)) { mut v =>
-                    let symbols = paint_rows(mut v, g, fixed, rows, body, theme, look)
+                    let symbols = paint_rows(mut v, g, fixed, rows, body, theme, look, back)
                     place_icons(mut v, g, fixed, symbols, theme)
                 } }
                 v.stack("moving", moving.box(body.h, clip)) { mut v =>
-                    let symbols = paint_rows(mut v, g, moving, rows, body, theme, look)
+                    let symbols = paint_rows(mut v, g, moving, rows, body, theme, look, back)
                     for axis in [Axis.Y, .X] { paint_bar(mut v, g, axis, moving.w, body, theme) }
                     place_icons(mut v, g, moving, symbols, theme)
                 }
@@ -190,7 +211,9 @@ priv fn paint_head<Msg>(
 }
 
 /// Paints the cells, and gives the symbols in them, because nothing can be painted after a child.
-priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, body: Size, theme: ui.Theme, look: |Cell| -> CellLook) -> Vec<(Cell, str)> {
+priv fn paint_rows<Msg>(
+    mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, body: Size, theme: ui.Theme, look: |Cell| -> CellLook, back: Body
+) -> Vec<(Cell, str)> {
     let icons: Vec<(Cell, str)> = []
     let advance = v.measure_text("0", g.font).to_f64()
     let tint = theme.accent.with_alpha(if theme.bg.r > 0.5 { LIGHT_TINT } else { TINT })
@@ -201,36 +224,61 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, bo
     let right = std.f64.min(size.w - pane.x, pane.w).to_f32()
     for row in rows.first..rows.end {
         let y = g.layout.row_y(row) - g.scroll.y
-        if g.hover == .Some(row) {
+        let fill = g.row_fill(back, row)
+        if fill is .Some(fill) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y.to_f32(), right, row_h.to_f32()), fill }) }
+        // Without a tint, where the row says it already.
+        let picked = back.pick is .Some(_) && g.is_picked(row)
+        if g.hover == .Some(row) && !picked && !has_fill(back, row) {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y.to_f32(), right, row_h.to_f32()), fill: ui.Color.mix_srgb(theme.bg, theme.text, HOVER) })
         }
         if g.numbers is .Some(first) && pane.numbers > 0.0 {
             let area = ui.Rect.new(0.0, y.to_f32(), pane.numbers.to_f32(), row_h.to_f32())
             let chosen = g.is_row_selected(row)
-            if chosen { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
-            paint_value(mut v, "${first + row}", ui.Rect.new(area.x, area.y, area.w, first_h), advance, if chosen { theme.text } else { theme.subtle }, true, g.font)
+            if chosen && !picked { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
+            let font = ui.Font { size_pt: back.number_pt ?? g.font.size_pt, ..g.font }
+            let wide = advance * (font.size_pt / g.font.size_pt).to_f64()
+            paint_value(mut v, "${first + row}", ui.Rect.new(area.x, area.y, area.w, first_h), wide, if chosen { theme.text } else { theme.subtle }, true, font)
         }
         for col in pane.cols.first..pane.cols.end {
             let area = pane.cell_rect(g, col, y, row_h)
-            let CellLook { text, color, fill, right, icon } = look(Cell { row, col })
+            let CellLook { text, color, fill, right, icon, face, struck } = look(Cell { row, col })
             if fill is .Some(fill) { let _ = v.paint_rect(ui.PaintRect { at: area, fill }) }
-            if g.is_selected(Cell { row, col }) { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
+            if !picked && g.is_selected(Cell { row, col }) { let _ = v.paint_rect(ui.PaintRect { at: area, fill: tint }) }
             let taken = if icon == "" { 0.0 } else { ICON_W.to_f32() }
             let lines = wrapped(text, fitting(area.w - taken, advance), g.lines)
             for i in 0..lines.len() {
-                paint_value(mut v, lines[i], ui.Rect.new(area.x, area.y + (i.to_f64() * line_h(g.font)).to_f32(), area.w - taken, first_h), advance, color ?? theme.text, right, g.font)
+                let at = ui.Rect.new(area.x, area.y + (i.to_f64() * line_h(g.font)).to_f32(), area.w - taken, first_h)
+                paint_value(mut v, lines[i], at, advance, color ?? theme.text, right, ui.Font { face: face ?? g.font.face, ..g.font })
+                if struck { paint_strike(mut v, lines[i], at, advance, color ?? theme.text, right) }
             }
             if icon != "" { icons.push((Cell { row, col }, icon)) }
         }
-        paint_line(mut v, ui.Rect.new(0.0, (y + row_h).to_f32() - 1.0, right, 1.0), theme.border)
+        if back.lines { paint_line(mut v, ui.Rect.new(0.0, (y + row_h).to_f32() - 1.0, right, 1.0), theme.border) }
     }
-    paint_columns(mut v, g, pane, std.f64.min(size.h - g.scroll.y, body.h), theme.border.scale_alpha(0.5), theme.border)
+    paint_columns(mut v, g, pane, std.f64.min(size.h - g.scroll.y, body.h), back.line ?? theme.border.scale_alpha(0.5), theme.border)
     if rows.contains(g.cursor.row) && pane.cols.contains(g.cursor.col) {
         let at = pane.cell_rect(g, g.cursor.col, g.layout.row_y(g.cursor.row) - g.scroll.y, row_h)
         let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), border_w: RING_W, border_color: theme.accent })
     }
     paint_landing(mut v, g, pane, body, body.h, theme)
     icons
+}
+
+/// Whether all of a row is marked as chosen.
+priv fn Grid.is_picked(g: Grid, row: u64) -> bool { g.is_row_selected(row) || g.cursor.row == row && !g.has_several() }
+
+priv fn has_fill(back: Body, row: u64) -> bool { [at for (at, _) in back.fills].contains(row) }
+
+priv fn Grid.row_fill(g: Grid, back: Body, row: u64) -> Option<ui.Color> {
+    for (at, color) in back.fills { if at == row { return .Some(color) } }
+    if back.pick is .Some(_) && g.is_picked(row) { back.pick } else if row % 2 == 1 { back.stripe } else { .None }
+}
+
+/// A line through a text that `paint_value` painted in the same place.
+priv fn paint_strike<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, advance: f64, color: ui.Color, right: bool) {
+    let w = (std.text.str_width(cell_text(value, fitting(area.w, advance))).to_f64() * advance).to_f32()
+    let pad = CELL_PAD.to_f32()
+    paint_line(mut v, ui.Rect.new(if right { area.x + area.w - pad - w } else { area.x + pad }, area.y + area.h / 2.0, w, 1.0), color)
 }
 
 /// A line where the dragged column would land.
