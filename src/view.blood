@@ -1,7 +1,7 @@
 /// Paints a grid and turns pointer and keyboard input into actions.
 namespace datagrid
 
-pub const HEADER_H: f64 = 28.0
+pub const HEADER_H: f64 = 30.0
 
 const FONT_PT: f32 = 13.0
 /// The font of a new grid.
@@ -29,12 +29,27 @@ const GRAB_REACH: f64 = 4.0
 const DRAGGED: f32 = 0.15
 
 const HEAD_ICON: f32 = 12.0
+/// Between a title and its symbol.
+const HEAD_GAP: f32 = 4.0
 
 /// How much wider a column must be than `fit_width` says, if its cells have a symbol.
 pub const ICON_W: f64 = 16.0
 
 /// One of macOS's own symbols, such as `chevron.up`, in the title of a column.
 pub struct HeadIcon { pub col: u64, pub symbol: str }
+
+/// How the titles look. Without colours of its own, the theme's are used.
+pub struct Head {
+    /// The columns whose titles end at the right edge, as their cells do.
+    pub right: Vec<u64> = []
+    pub font: ui.Font = ui.Font { size_pt: FONT_PT, face: ui.FACE_MEDIUM }
+    pub color: Option<ui.Color> = .None
+    pub fill: Option<ui.Gradient> = .None
+    /// The lines below the titles and between them.
+    pub line: Option<ui.Color> = .None
+    /// A line along the upper edge.
+    pub shine: Option<ui.Color> = .None
+}
 
 /// The widest that `fit_width` makes a column.
 pub const MAX_FIT_W: f64 = 480.0
@@ -74,7 +89,7 @@ pub fn body_id(grid: ui.Id) -> ui.Id { grid.child("body") }
 pub fn editor_id(grid: ui.Id) -> ui.Id { body_id(grid).child("edit").child("clip").child("down").child("across").child("editor") }
 
 /// Draws `g` at a fixed `size`. `title` and `look` are called only for what is visible. `editor` draws the
-/// editor of the cell in `edit`, at the width and height it gets. `icons` stand at the right end of their titles.
+/// editor of the cell in `edit`, at the width and height it gets. `icons` stand right after their titles.
 pub fn view<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -87,6 +102,7 @@ pub fn view<Msg>(
     editor: |mut ui.View<Msg>, f32, f32| -> (),
     send: |move Action| -> Msg,
     icons: [HeadIcon] = [],
+    head: Head = Head {},
 ) {
     let body = body_size(size)
     let rows = g.layout.visible_rows(g.scroll.y, body.h)
@@ -95,14 +111,14 @@ pub fn view<Msg>(
     let start = g.scroll.x + panes.left - panes.numbers
     let moving = Pane { cols: g.layout.visible_cols(start, body.w - panes.left), x: start, w: std.f64.max(body.w - panes.left, 0.0) }
     let clip = v.style(ui.Style { clip_children: true })
-    let head_style = v.style(ui.Style { bg: .Some(theme.surface), clip_children: true })
+    let head_style = v.style(ui.Style { bg: .Some(theme.surface), gradient: head.fill, clip_children: true })
     let body_style = v.style(ui.Style { bg: .Some(theme.bg), clip_children: true })
 
     // Two groups side by side, so that what is scrolled sideways cannot cover what stays.
     v.col(key, ui.Box { w: .Fixed(size.w.to_f32()), h: .Fixed(size.h.to_f32()) }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(HEADER_H.to_f32()), style: head_style }) { mut v =>
-            if fixed.w > 0.0 { v.stack("fixed", fixed.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, fixed, body, theme, title, icons) } }
-            v.stack("moving", moving.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, moving, body, theme, title, icons) }
+            if fixed.w > 0.0 { v.stack("fixed", fixed.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, fixed, body, theme, title, icons, head) } }
+            v.stack("moving", moving.box(HEADER_H, clip)) { mut v => paint_head(mut v, g, moving, body, theme, title, icons, head) }
         }
         v.on_input { move e => reply(head_action(g, body, e)) { move action => send(move action) } }
 
@@ -138,23 +154,36 @@ priv fn Pane.cell_rect(p: Pane, g: Grid, col: u64, y: f64, h: f64) -> ui.Rect {
     ui.Rect.new((g.layout.col_x(col) - p.x).to_f32(), y.to_f32(), g.layout.col_w(col).to_f32(), h.to_f32())
 }
 
-priv fn paint_head<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, body: Size, theme: ui.Theme, title: |u64| -> str, icons: [HeadIcon]) {
+priv fn paint_head<Msg>(
+    mut v: ui.View<Msg>, g: Grid, pane: Pane, body: Size, theme: ui.Theme, title: |u64| -> str, icons: [HeadIcon], head: Head
+) {
+    let color = head.color ?? theme.muted
+    // Where each symbol ends.
+    let ends: Vec<(str, u64, f32)> = []
     for col in pane.cols.first..pane.cols.end {
         let area = pane.cell_rect(g, col, 0.0, HEADER_H)
         if g.drag is .Some(.Head { col: dragged, at: .Some(_), .. }) && dragged == col { let _ = v.paint_rect(ui.PaintRect { at: area, fill: theme.accent.with_alpha(DRAGGED) }) }
-        let taken = if [i.col for i in icons].contains(col) { HEAD_ICON } else { 0.0 }
-        paint_title(mut v, title(col), ui.Rect.new(area.x, area.y, area.w - taken, area.h), theme)
+        let right = head.right.contains(col)
+        let taken: f32 = 0.0
+        for icon in icons {
+            if icon.col != col { continue }
+            taken = HEAD_ICON + HEAD_GAP
+            let last = area.x + area.w - CELL_PAD.to_f32()
+            let after = area.x + CELL_PAD.to_f32() + v.measure_text(title(col), head.font) + taken
+            ends.push((icon.symbol.clone(), col, if right { last } else { std.f32.min(after, last) }))
+        }
+        paint_title(mut v, title(col), ui.Rect.new(area.x, area.y, area.w - taken, area.h), color, right, head.font)
     }
-    paint_columns(mut v, g, pane, HEADER_H, theme)
-    paint_line(mut v, ui.Rect.new(0.0, HEADER_H.to_f32() - 1.0, pane.w.to_f32(), 1.0), theme.border)
+    let w = pane.w.to_f32()
+    if head.shine is .Some(shine) { paint_line(mut v, ui.Rect.new(0.0, 0.0, w, 1.0), shine) }
+    paint_columns(mut v, g, pane, HEADER_H, head.line ?? theme.border.scale_alpha(0.5), head.line ?? theme.border)
+    paint_line(mut v, ui.Rect.new(0.0, HEADER_H.to_f32() - 1.0, w, 1.0), head.line ?? theme.border)
     paint_landing(mut v, g, pane, body, HEADER_H, theme)
     // Nothing can be painted after a child.
-    for icon in icons {
-        if !pane.cols.contains(icon.col) { continue }
-        let area = pane.cell_rect(g, icon.col, 0.0, HEADER_H)
+    for (symbol, col, end) in ends {
         // Aligned to the end, because the column can begin before the pane.
-        v.row("icon ${icon.col}", ui.Box { w: .Fixed(area.x + area.w), h: .Fixed(area.h), align: .Center, justify: .End, pad: ui.Insets { right: CELL_PAD.to_f32() } }) { mut v =>
-            v.icon("symbol", icon.symbol, ui.Size { w: HEAD_ICON, h: HEAD_ICON }, ui.IconSpec { pt_size: 9.0, tint: .Color { color: theme.text } })
+        v.row("icon ${col}", ui.Box { w: .Fixed(end), h: .Fixed(HEADER_H.to_f32()), align: .Center, justify: .End }) { mut v =>
+            v.icon("symbol", symbol, ui.Size { w: HEAD_ICON, h: HEAD_ICON }, ui.IconSpec { pt_size: 9.0, tint: .Color { color: head.color ?? theme.text } })
             v.decorative()
         }
     }
@@ -195,7 +224,7 @@ priv fn paint_rows<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, rows: Span, bo
         }
         paint_line(mut v, ui.Rect.new(0.0, (y + row_h).to_f32() - 1.0, right, 1.0), theme.border)
     }
-    paint_columns(mut v, g, pane, std.f64.min(size.h - g.scroll.y, body.h), theme)
+    paint_columns(mut v, g, pane, std.f64.min(size.h - g.scroll.y, body.h), theme.border.scale_alpha(0.5), theme.border)
     if rows.contains(g.cursor.row) && pane.cols.contains(g.cursor.col) {
         let at = pane.cell_rect(g, g.cursor.col, g.layout.row_y(g.cursor.row) - g.scroll.y, row_h)
         let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), border_w: RING_W, border_color: theme.accent })
@@ -262,13 +291,12 @@ priv fn place_editor<Msg>(mut v: ui.View<Msg>, g: Grid, edit: Edit, body: Size, 
 }
 
 /// A faint line at the right of each column, and a clearer one where the frozen ones end.
-priv fn paint_columns<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, h: f64, theme: ui.Theme) {
-    let faint = theme.border.scale_alpha(0.5)
+priv fn paint_columns<Msg>(mut v: ui.View<Msg>, g: Grid, pane: Pane, h: f64, faint: ui.Color, strong: ui.Color) {
     for col in pane.cols.first..pane.cols.end {
         paint_line(mut v, ui.Rect.new((g.layout.col_x(col + 1) - pane.x).to_f32() - 1.0, 0.0, 1.0, h.to_f32()), faint)
     }
     if pane.numbers > 0.0 { paint_line(mut v, ui.Rect.new(pane.numbers.to_f32() - 1.0, 0.0, 1.0, h.to_f32()), faint) }
-    if pane.frozen { paint_line(mut v, ui.Rect.new(pane.w.to_f32() - 1.0, 0.0, 1.0, h.to_f32()), theme.border) }
+    if pane.frozen { paint_line(mut v, ui.Rect.new(pane.w.to_f32() - 1.0, 0.0, 1.0, h.to_f32()), strong) }
 }
 
 @inline
@@ -450,8 +478,6 @@ priv fn fitting(w: f32, advance: f64) -> u64 { if advance <= 0.0 { 0 } else { st
 /// The height of a row without its further lines.
 priv fn Grid.first_line_h(g: Grid) -> f64 { g.layout.row_h() - (std.num.max(g.lines, 1) - 1).to_f64() * line_h(g.font) }
 
-priv fn title_font() -> ui.Font { ui.Font.sized(FONT_PT, ui.FACE_MEDIUM) }
-
 priv fn paint_line<Msg>(mut v: ui.View<Msg>, at: ui.Rect, fill: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at, fill }) }
 
 /// A scrollbar. Under the pointer it gets wider and stronger and shows its track, and stays so while it is dragged.
@@ -475,10 +501,10 @@ priv fn paint_strip<Msg>(mut v: ui.View<Msg>, axis: Axis, w: f64, body: Size, al
 }
 
 /// A name does not have equal characters, so it is measured.
-priv fn paint_title<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, theme: ui.Theme) {
-    let width = v.measure_text(value, title_font()).to_f64()
+priv fn paint_title<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, color: ui.Color, right: bool, font: ui.Font) {
+    let width = v.measure_text(value, font).to_f64()
     let count = std.text.str_width(value).to_f64()
-    paint_value(mut v, value, area, if count > 0.0 { width / count } else { 0.0 }, theme.muted, false, title_font())
+    paint_value(mut v, value, area, if count > 0.0 { width / count } else { 0.0 }, color, right, font)
 }
 
 priv fn paint_value<Msg>(mut v: ui.View<Msg>, value: str, area: ui.Rect, advance: f64, color: ui.Color, right: bool, font: ui.Font) {
