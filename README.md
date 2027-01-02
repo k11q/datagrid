@@ -44,7 +44,8 @@ grid.apply(action, datagrid.body_size(size))
 `CellLook` has the text of a cell, and if you want its colour, its background, and whether it stands at the right.
 Its `icon` is a macOS symbol at the right edge, such as `arrow.right`, that can be clicked. If a column has some, make it
 `datagrid.ICON_W` wider than `fit_width` says. Screen readers do not hear of it, so offer the same in another way too.
-After the last argument, `[datagrid.HeadIcon { col: 0, symbol: "chevron.up" }]` puts macOS symbols into the titles of columns.
+After the last argument, `[datagrid.HeadIcon { col: 0, symbol: "chevron.up" }]` puts macOS symbols after the titles of columns.
+The last one is a `datagrid.Head`: which titles stand at the right, as in `Head { right: [0] }`, and their font and colours.
 `grid.font` is the font of cells and row numbers. All its characters must have the same width. Give it to `fit_width` too, and
 make the rows high enough for it.
 
